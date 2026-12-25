@@ -144,6 +144,10 @@ impl DiskCache {
         self.index.lock().len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.index.lock().is_empty()
+    }
+
     pub fn clear(&self) -> Result<()> {
         let keys: Vec<String> = self.index.lock().keys().cloned().collect();
         for key in keys {

@@ -83,7 +83,7 @@ impl RateLimiter {
     /// Aguarda permissão para transferir até `wanted` bytes.
     /// Retorna quanto foi concedido (sempre ≤ wanted).
     pub async fn acquire(&self, wanted: u64) -> u64 {
-        let wanted = wanted.min(MAX_CHUNK).max(1);
+        let wanted = wanted.clamp(1, MAX_CHUNK);
         loop {
             let wait = {
                 let mut b = self.inner.lock();
@@ -150,17 +150,19 @@ mod tests {
 
     #[tokio::test]
     async fn taxa_e_respeitada_em_janela_de_tempo() {
-        // 1 MB/s: baixar 1 MB deve levar aproximadamente 1 segundo.
+        // 1 MB/s com bucket cheio: o primeiro MB sai instantaneamente
+        // (rajada inicial legítima do token bucket). Os próximos 2 MB
+        // precisam ser reabastecidos à taxa — tempo total ≈ 2 segundos.
         let l = RateLimiter::new(1_000_000);
         let start = Instant::now();
         let mut total = 0u64;
-        while total < 1_000_000 {
-            total += l.acquire(1_000_000 - total).await;
+        while total < 3_000_000 {
+            total += l.acquire(3_000_000 - total).await;
         }
         let elapsed = start.elapsed();
-        assert!(elapsed >= Duration::from_millis(850), "rápido demais: {elapsed:?}");
-        assert!(elapsed <= Duration::from_millis(2500), "lento demais: {elapsed:?}");
-        assert_eq!(total, 1_000_000);
+        assert!(elapsed >= Duration::from_millis(1700), "rápido demais: {elapsed:?}");
+        assert!(elapsed <= Duration::from_millis(4000), "lento demais: {elapsed:?}");
+        assert_eq!(total, 3_000_000);
     }
 
     #[tokio::test]
@@ -186,7 +188,9 @@ mod tests {
     #[tokio::test]
     async fn limite_compartilhado_vale_para_o_agregado() {
         // Duas "transferências" concorrentes no mesmo limitador de 1 MB/s
-        // não podem, juntas, ultrapassar ~1 MB/s.
+        // não podem, juntas, ultrapassar ~1 MB/s. Agregado de 3 MB:
+        // 1 MB coberto pela rajada inicial do bucket, os outros 2 MB
+        // precisam de ~2s de reabastecimento.
         let l = RateLimiter::new(1_000_000);
         let start = Instant::now();
         let mut handles = Vec::new();
@@ -194,17 +198,18 @@ mod tests {
             let l2 = l.clone();
             handles.push(tokio::spawn(async move {
                 let mut total = 0u64;
-                while total < 500_000 {
-                    total += l2.acquire(100_000).await;
+                while total < 1_500_000 {
+                    // Pede apenas o que falta — acquire nunca concede mais
+                    // que o pedido, então o total fecha exatamente em 1,5 MB.
+                    total += l2.acquire(1_500_000 - total).await;
                 }
                 total
             }));
         }
         for h in handles {
-            assert_eq!(h.await.unwrap(), 500_000);
+            assert_eq!(h.await.unwrap(), 1_500_000);
         }
         let elapsed = start.elapsed();
-        // 1 MB agregado a 1 MB/s: não pode ser muito mais rápido que 1s.
-        assert!(elapsed >= Duration::from_millis(750), "agregado furou o limite: {elapsed:?}");
+        assert!(elapsed >= Duration::from_millis(1500), "agregado furou o limite: {elapsed:?}");
     }
 }

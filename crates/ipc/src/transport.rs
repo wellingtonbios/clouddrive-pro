@@ -100,7 +100,7 @@ pub mod server {
 
     fn create_instance() -> Result<NamedPipeServer> {
         ServerOptions::new()
-            .create(&super::endpoint_name())
+            .create(super::endpoint_name())
             .map_err(|e| Error::Internal(format!("falha ao criar named pipe: {e}")))
     }
 }

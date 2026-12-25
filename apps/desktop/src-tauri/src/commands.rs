@@ -77,7 +77,15 @@ pub async fn start_daemon() -> Result<String, String> {
         candidates.push(PathBuf::from(&target).join("debug").join(daemon_binary_name()));
         candidates.push(PathBuf::from(&target).join("release").join(daemon_binary_name()));
     }
-    candidates.push(PathBuf::from(r"C:\Users\welli\.clouddrive-build\target\debug").join(daemon_binary_name()));
+    // Convenção de desenvolvimento deste projeto (ADR-011): target-dir em
+    // %USERPROFILE%\.clouddrive-build — ver .cargo/config.toml.
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        candidates.push(PathBuf::from(&profile).join(r".clouddrive-build\target\debug").join(daemon_binary_name()));
+    }
+    #[cfg(not(windows))]
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(PathBuf::from(&home).join(".clouddrive-build/target/debug").join(daemon_binary_name()));
+    }
 
     let binary = candidates
         .iter()

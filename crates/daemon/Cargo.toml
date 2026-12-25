@@ -9,9 +9,6 @@ license.workspace = true
 clouddrive-core = { path = "../core" }
 clouddrive-settings = { path = "../settings" }
 clouddrive-ipc = { path = "../ipc" }
-clouddrive-mount = { path = "../mount" }
-clouddrive-monitor = { path = "../monitor" }
-clouddrive-locking = { path = "../locking" }
 chrono.workspace = true
 parking_lot.workspace = true
 rand.workspace = true

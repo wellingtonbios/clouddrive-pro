@@ -38,7 +38,7 @@ pub struct ListPage {
 }
 
 /// Opções de escrita: criação ou substituição de conteúdo.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WriteOptions {
     /// Tamanho total conhecido, quando disponível — permite multipart eficiente.
     pub size_hint: Option<u64>,
@@ -46,12 +46,6 @@ pub struct WriteOptions {
     /// ETag/versão esperada para escrita condicional (evita sobrescrever
     /// alterações feitas em outro dispositivo — seções 8 e 18).
     pub if_match_version: Option<String>,
-}
-
-impl Default for WriteOptions {
-    fn default() -> Self {
-        Self { size_hint: None, mime_type: None, if_match_version: None }
-    }
 }
 
 #[async_trait]

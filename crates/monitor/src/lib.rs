@@ -80,6 +80,10 @@ impl AccessLog {
         self.events.lock().len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.events.lock().is_empty()
+    }
+
     /// Bytes lidos+escritos nos últimos `window_secs` segundos — base do
     /// indicador de consumo de banda em tempo real (seção 10).
     pub fn throughput(&self, window_secs: i64) -> (u64, u64) {
