@@ -36,6 +36,11 @@ async fn main() {
 }
 
 async fn run_daemon() -> clouddrive_core::Result<()> {
+    // Credenciais OAuth de desenvolvimento (client_id/secret) — carrega o
+    // `.env` da raiz do repositório se as variáveis não estiverem no ambiente.
+    // Em produção, os valores cadastrados nas configurações do app prevalecem.
+    clouddrive_daemon::accounts::load_dotenv();
+
     let db_path = paths::database_path()?;
     info!(path = %db_path.display(), "abrindo banco de dados");
     let store = SettingsStore::open(&db_path).await?;

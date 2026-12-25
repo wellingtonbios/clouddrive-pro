@@ -486,6 +486,8 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -493,12 +495,18 @@ dependencies = [
 name = "clouddrive-daemon"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "chrono",
+ "clouddrive-auth",
  "clouddrive-core",
  "clouddrive-ipc",
+ "clouddrive-provider-gdrive",
+ "clouddrive-provider-onedrive",
  "clouddrive-settings",
+ "futures",
  "parking_lot",
  "rand 0.9.5",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
@@ -525,6 +533,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -586,6 +595,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "clouddrive-auth",
  "clouddrive-core",
  "futures",
  "reqwest 0.12.28",
@@ -605,6 +615,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "clouddrive-auth",
  "clouddrive-core",
  "futures",
  "reqwest 0.12.28",

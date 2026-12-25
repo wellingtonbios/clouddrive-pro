@@ -4,6 +4,7 @@
 //! transferências, o cache e o servidor IPC. A UI é apenas uma cliente —
 //! fechar a janela nunca desmonta unidades nem interrompe transferências.
 
+pub mod accounts;
 pub mod server;
 
 use clouddrive_core::Result;

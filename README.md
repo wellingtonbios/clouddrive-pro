@@ -2,7 +2,7 @@
 
 Plataforma multiplataforma que monta armazenamento em nuvem (Google Drive, Microsoft OneDrive) como unidades de disco virtuais reais no Windows, Linux e Android — leitura sob demanda, transferências inteligentes entre nuvens, cache criptografado e gerenciamento centralizado de dispositivos.
 
-> **Estado atual: Fase 1 concluída (fundação).** Veja [docs/architecture.md](docs/architecture.md) para as decisões técnicas e o roadmap de fases.
+> **Estado atual: Fase 2 concluída** — provedores Google Drive e OneDrive operacionais e validados contra as nuvens reais (bateria `apitest` 19/19 nos dois). Veja [docs/architecture.md](docs/architecture.md) para as decisões técnicas e o roadmap de fases.
 
 ## Visão geral da arquitetura
 
@@ -83,7 +83,7 @@ mencionando `cargo.exe` e a Policy ID `{0283ac0f-fff1-49ae-ada1-8a933130cad6}`.
 | Fase | Escopo | Estado |
 |---|---|---|
 | 1 — Fundação | workspace, crates, SQLite, logs, IPC, shell desktop | **concluída** |
-| 2 — Integração com nuvem | OAuth Google/Microsoft real, operações de API | pendente |
+| 2 — Integração com nuvem | OAuth Google/Microsoft real, operações de API | **concluída** |
 | 3 — Montagem Windows | PoC WinFsp × Dokan, unidades G:/H: reais | pendente |
 | 4 — Transferências e cache | filas, streaming nuvem→nuvem, criptografia | pendente |
 | 5 — Recursos avançados | locks distribuídos, monitoramento, compartilhamento LAN | pendente |

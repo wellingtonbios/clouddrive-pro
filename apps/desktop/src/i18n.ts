@@ -59,7 +59,16 @@ const resources = {
         title: "Contas conectadas",
         empty: "Nenhuma conta conectada ainda.",
         emptyHint:
-          "A conexão com Google Drive e Microsoft OneDrive (OAuth 2.0) será implementada na Fase 2 — você precisará criar os projetos nas nuvens com nosso guia passo a passo.",
+          "Conecte seu Google Drive ou OneDrive — o navegador abrirá para você autorizar o acesso diretamente com o provedor.",
+        connectGoogle: "Conectar Google Drive",
+        connectOneDrive: "Conectar OneDrive",
+        waitingBrowser:
+          "Autorize no navegador que acabou de abrir — esta janela atualiza sozinha quando a conexão concluir.",
+        disconnect: "Desconectar",
+        browseFiles: "Ver arquivos",
+        hideFiles: "Ocultar arquivos",
+        loading: "Carregando…",
+        folderEmpty: "Pasta vazia.",
       },
       transfers: {
         title: "Transferências",
@@ -166,7 +175,16 @@ const resources = {
         title: "Connected accounts",
         empty: "No accounts connected yet.",
         emptyHint:
-          "Google Drive and Microsoft OneDrive connection (OAuth 2.0) will be implemented in Phase 2 — you will create the cloud projects with our step-by-step guide.",
+          "Connect your Google Drive or OneDrive — the browser will open for you to authorize access directly with the provider.",
+        connectGoogle: "Connect Google Drive",
+        connectOneDrive: "Connect OneDrive",
+        waitingBrowser:
+          "Authorize in the browser window that just opened — this window updates itself when the connection completes.",
+        disconnect: "Disconnect",
+        browseFiles: "Browse files",
+        hideFiles: "Hide files",
+        loading: "Loading…",
+        folderEmpty: "Empty folder.",
       },
       transfers: {
         title: "Transfers",

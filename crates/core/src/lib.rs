@@ -7,9 +7,13 @@
 pub mod config;
 pub mod error;
 pub mod provider;
+pub mod retry;
+pub mod stream;
 pub mod types;
 
 pub use config::{AccessMode, Account, BandwidthLimit, CachePolicy, Device, DriveConfig, MountKind, ProviderKind};
 pub use error::{Error, Result};
 pub use provider::{ListPage, ProviderCapabilities, StorageProvider, WriteOptions};
+pub use retry::{with_retry, RetryPolicy};
+pub use stream::{collect_capped, for_each_chunk, UNKNOWN_SIZE_BUFFER_CAP};
 pub use types::{ByteRange, ByteStream, ContentHash, FileEntry, FileId, FileKind, HashKind, PageToken, Quota};

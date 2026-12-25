@@ -5,10 +5,12 @@
 
 pub mod oauth;
 pub mod pkce;
+pub mod session;
 pub mod store;
 pub mod token;
 
 pub use oauth::{AuthorizationGrant, AuthorizationRequest, OAuthClient, OAuthProviderConfig};
+pub use session::Session;
 pub use store::{KeyringTokenStore, MemoryTokenStore, TokenStore, KEYRING_SERVICE};
 pub use token::TokenSet;
 

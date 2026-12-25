@@ -138,6 +138,56 @@ seção 16. Os 14 provedores futuros (seção 3.2) já existem no enum
 Na V1 apenas GoogleDrive e OneDrive são implementados — o resto retorna
 `Error::Unsupported` de forma explícita e honesta.
 
+## ADR-013 — Tokens fragmentados no cofre do SO; redirect `localhost` para Microsoft
+
+**Contexto:** a Fase 2 revelou na prática dois detalhes de plataforma que os
+documentos oficiais não destacam:
+
+1. O Windows Credential Manager limita segredos genéricos a **2560 bytes
+   codificados em UTF-16** (cada char ASCII ocupa 2 bytes — teto útil de
+   ~1280 chars). Tokens de conta Microsoft **pessoal** passam de 3 KiB e não
+   cabem numa entrada.
+2. Para contas Microsoft pessoais, o redirect loopback precisa ser
+   literalmente `http://localhost` (registrado no Entra); `http://127.0.0.1`
+   é rejeitado com `invalid_request`. Para o Google, `127.0.0.1` é o correto.
+
+**Decisão:** o `KeyringTokenStore` fragmenta o JSON do token em pedaços com
+orçamento de 2400 bytes UTF-16, gravados como entradas `<chave>#part<N>`; a
+entrada principal guarda o marcador `__cdp_chunked:<n>`. Tokens pequenos
+(Google) permanecem em entrada única — o formato é retrocompatível. No crate
+`auth`, a URI de redirect usa `localhost` para Microsoft e `127.0.0.1` para
+Google (RFC 8252 permite ambos; o Entra aceita qualquer porta em loopback).
+
+**Consequências:** operações de cofre ficam multi-entrada (cleanup de
+fragmentos obsoletos incluso); nenhum token jamais vai ao SQLite — mantido.
+
+## ADR-014 — Provedores validados contra a nuvem real (arnês `apitest`)
+
+**Contexto:** testes com mocks HTTP validam o protocolo que ESPERAMOS, não o
+que o servidor fala — o mock reproduz o mesmo erro de quem implementa. Dois
+bugs reais escaparam da suíte wiremock e foram apanhados só contra as nuvens
+de verdade:
+
+1. **Google `files.update` é PATCH, não PUT.** PUT na rota de upload
+   resumível retorna 404 do servidor (combinação método+rota inexistente).
+   Sobrescrita de conteúdo estava quebrada.
+2. **Cópia OneDrive é assíncrona de verdade** (202 + URL de monitor). Em
+   contas pessoais o monitor nunca emite redirect 303 nem `resourceLocation`:
+   sinaliza conclusão com `status: "completed"` + `resourceId`, e o item se
+   resolve por `/me/drive/items/{resourceId}`. Agravante: o reqwest segue
+   redirects automaticamente — o polling do monitor exige cliente com
+   `redirect::Policy::none()`, senão o sinal de conclusão se perde.
+
+**Decisão:** `crates/daemon/src/bin/apitest.rs` é ferramenta permanente do
+repositório — bateria de conformidade (19 etapas: escrita simples e fatiada
+de 10 MiB com verificação byte a byte, ranges, overwrite, rename, cópia, move,
+delete) executável contra qualquer conta real a qualquer momento. Todo
+provedor novo passa pela bateria antes de ser dado como pronto. Ambos os
+provedores atuais: **19/19 CONFORME** (Google 21s, OneDrive 18s).
+
+**Consequências:** bugs de protocolo passam a ser descobertos em minutos, na
+máquina do desenvolvedor, em vez de na montagem real da Fase 3.
+
 ## Decisões de UI/UX registradas
 
 - **Sem funcionalidade simulada:** páginas de fases futuras informam a fase de
@@ -146,14 +196,29 @@ Na V1 apenas GoogleDrive e OneDrive são implementados — o resto retorna
   daemon (SQLite) e não no navegador — sincroniza entre janelas/dispositivos.
 - **Tauri 2 + React 18 + Tailwind:** shell leve (~10 MB vs ~150 MB do Electron).
 
-## Pendências conscientes da Fase 1
+## Pendências conscientes
 
 | Item | Por quê | Quando |
 |---|---|---|
 | Montagem real de unidades | exige driver WinFsp/Dokan | Fase 3 |
-| Operações dos provedores | exigem credenciais OAuth reais | Fase 2 |
+| Shared Drives / bibliotecas SharePoint | escopo corporativo adicional | fase futura |
+| Tela de setup das credenciais OAuth na UI | hoje vêm de `.env`/ambiente em dev | Fase 3/4 |
 | Tray icon / autostart no login | depende das unidades existirem | Fase 3 |
 | Eventos IPC reais (progresso etc.) | dependem do motor de transferências | Fase 4 |
 | ACLs restritivas extras no pipe | hardening adicional ao token | Fase 5 |
 | Bindings UniFFI / crate ffi | só faz sentido com o app Android | Fase 7 |
 | Crate share (compartilhamento LAN) | — | Fase 5 |
+
+## Estado da Fase 2 (concluída)
+
+- Provedores Google Drive e OneDrive completos: listar, metadados, leitura
+  integral e por range, escrita com upload resumível/fatiado, overwrite,
+  mkdir, rename, move, copy server-side, delete, quota.
+- Conexão de conta end-to-end pela UI/daemon: OAuth loopback + PKCE, tokens
+  no cofre do SO, renovação automática serializada (`Session`), dedup por
+  identidade remota, desconexão com limpeza do cofre.
+- Validado contra as nuvens reais do desenvolvedor: **apitest 19/19 CONFORME
+  nos dois provedores**; persistência entre reinícios do daemon confirmada.
+- Ferramentas permanentes: `devcli` (ping/status/accounts/connect/ls/quota)
+  e `apitest` (conformidade + `rm` para limpeza).
+- Suíte `cargo test --workspace` verde; `clippy --all-targets -D warnings` limpo.

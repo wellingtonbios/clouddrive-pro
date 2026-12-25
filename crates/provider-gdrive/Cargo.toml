@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 clouddrive-core = { path = "../core" }
-# clouddrive-auth entra na Fase 2, junto com as operações autenticadas.
+clouddrive-auth = { path = "../auth" }
 async-trait.workspace = true
 bytes.workspace = true
 chrono.workspace = true
@@ -20,5 +20,6 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 
+# tokio do workspace já traz macros/rt para os testes (features completas).
 [dev-dependencies]
 wiremock.workspace = true

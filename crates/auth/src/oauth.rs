@@ -211,7 +211,17 @@ impl OAuthClient {
             .local_addr()
             .map_err(|e| Error::Network(e.to_string()))?
             .port();
-        let redirect_uri = format!("http://127.0.0.1:{port}/");
+        // Host do redirect por provedor — armadilha real descoberta na
+        // validação E2E: contas Microsoft pessoais rejeitam `127.0.0.1` e
+        // exigem `localhost` (o host registrado no Entra); o Google aceita
+        // qualquer loopback. O listener permanece em IPv4 — navegadores
+        // resolvem localhost para ::1 mas recaem em 127.0.0.1 (happy eyeballs),
+        // mesmo comportamento do MSAL da própria Microsoft.
+        let host = match config.provider {
+            ProviderKind::OneDrive => "localhost",
+            _ => "127.0.0.1",
+        };
+        let redirect_uri = format!("http://{host}:{port}/");
         let pkce = Pkce::generate();
         let state = {
             let bytes: [u8; 16] = rand::random();

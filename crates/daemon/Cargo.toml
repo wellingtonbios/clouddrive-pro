@@ -9,9 +9,15 @@ license.workspace = true
 clouddrive-core = { path = "../core" }
 clouddrive-settings = { path = "../settings" }
 clouddrive-ipc = { path = "../ipc" }
+clouddrive-auth = { path = "../auth" }
+clouddrive-provider-gdrive = { path = "../provider-gdrive" }
+clouddrive-provider-onedrive = { path = "../provider-onedrive" }
 chrono.workspace = true
+futures.workspace = true
+bytes.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

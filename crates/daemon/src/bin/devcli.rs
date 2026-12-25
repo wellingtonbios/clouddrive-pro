@@ -1,0 +1,305 @@
+//! clouddrive-devcli — ferramenta de desenvolvimento para falar com o daemon.
+//!
+//! Uso:
+//!   devcli ping                        verifica se o daemon responde
+//!   devcli status                      status completo do daemon
+//!   devcli accounts                    lista contas conectadas
+//!   devcli connect google|onedrive     inicia conexão de conta (abre navegador)
+//!   devcli disconnect <id>             desconecta uma conta
+//!   devcli ls <conta-id> [pasta-id]    lista a pasta remota (raiz por padrão)
+//!   devcli quota <conta-id>            cota de armazenamento da conta
+//!
+//! O token IPC é lido do diretório de dados do usuário — o mesmo arquivo
+//! que o daemon gera. Ferramenta de desenvolvedor: saída pensada para humanos.
+
+use clouddrive_core::ProviderKind;
+use clouddrive_ipc::client;
+use clouddrive_ipc::protocol::{DaemonEvent, Request, Response};
+use std::time::Duration;
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = run(args).await;
+    std::process::exit(code);
+}
+
+async fn run(args: Vec<String>) -> i32 {
+    let Some(command) = args.first() else {
+        usage();
+        return 2;
+    };
+    match command.as_str() {
+        "ping" => with_conn(|mut conn| async move {
+            match conn.call(&Request::Ping).await {
+                Ok(Response::Pong { uptime_secs }) => {
+                    println!("daemon respondeu — uptime de {uptime_secs}s");
+                    0
+                }
+                other => {
+                    eprintln!("resposta inesperada: {other:?}");
+                    1
+                }
+            }
+        })
+        .await,
+        "status" => with_conn(|mut conn| async move {
+            match conn.call(&Request::GetStatus).await {
+                Ok(Response::Status { status }) => {
+                    println!("versão:            {}", status.version);
+                    println!("uptime:            {}s", status.uptime_secs);
+                    println!("contas:            {}", status.accounts);
+                    println!("unidades conf.:    {}", status.drives_configured);
+                    println!("unidades montadas: {}", status.drives_mounted);
+                    0
+                }
+                other => {
+                    eprintln!("resposta inesperada: {other:?}");
+                    1
+                }
+            }
+        })
+        .await,
+        "accounts" => with_conn(|mut conn| async move {
+            match conn.call(&Request::ListAccounts).await {
+                Ok(Response::Accounts { items }) => {
+                    if items.is_empty() {
+                        println!("nenhuma conta conectada");
+                    }
+                    for a in items {
+                        println!("{}  {:?}  {}  ({})", a.id, a.provider, a.label, a.remote_user.unwrap_or_default());
+                    }
+                    0
+                }
+                other => {
+                    eprintln!("resposta inesperada: {other:?}");
+                    1
+                }
+            }
+        })
+        .await,
+        "connect" => {
+            let provider = match args.get(1).map(|s| s.as_str()) {
+                Some("google") | Some("gdrive") => ProviderKind::GoogleDrive,
+                Some("onedrive") | Some("microsoft") | Some("ms") => ProviderKind::OneDrive,
+                other => {
+                    eprintln!("provedor inválido: {other:?} — use 'google' ou 'onedrive'");
+                    return 2;
+                }
+            };
+            connect_flow(provider).await
+        }
+        "disconnect" => {
+            let Some(id) = args.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()) else {
+                eprintln!("uso: devcli disconnect <uuid-da-conta>");
+                return 2;
+            };
+            with_conn(|mut conn| async move {
+                match conn.call(&Request::DisconnectAccount { id }).await {
+                    Ok(_) => {
+                        println!("conta desconectada");
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("erro: {e}");
+                        1
+                    }
+                }
+            })
+            .await
+        }
+        "ls" => {
+            let Some(account_id) = args.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()) else {
+                eprintln!("uso: devcli ls <uuid-da-conta> [pasta-id]");
+                return 2;
+            };
+            let parent = args.get(2).cloned();
+            with_conn(|mut conn| async move {
+                match conn
+                    .call(&Request::ListRemoteFiles {
+                        account_id,
+                        parent,
+                        page: None,
+                    })
+                    .await
+                {
+                    Ok(Response::RemoteFiles { entries, next_page }) => {
+                        println!("{} itens:", entries.len());
+                        for e in &entries {
+                            let kind = match e.kind {
+                                clouddrive_core::FileKind::Folder => "<pasta> ",
+                                clouddrive_core::FileKind::File => "        ",
+                                clouddrive_core::FileKind::Shortcut => "<atalho>",
+                            };
+                            println!("  {} {:>12}  {}  ({})", kind, e.size, e.name, e.id);
+                        }
+                        if next_page.is_some() {
+                            println!("  … há mais itens (paginação disponível)");
+                        }
+                        0
+                    }
+                    other => {
+                        eprintln!("resposta inesperada: {other:?}");
+                        1
+                    }
+                }
+            })
+            .await
+        }
+        "quota" => {
+            let Some(account_id) = args.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()) else {
+                eprintln!("uso: devcli quota <uuid-da-conta>");
+                return 2;
+            };
+            with_conn(|mut conn| async move {
+                match conn.call(&Request::GetAccountQuota { account_id }).await {
+                    Ok(Response::QuotaInfo { quota }) => {
+                        let fmt = |n: Option<u64>| n.map(|v| format!("{:.1} GB", v as f64 / 1e9)).unwrap_or_else(|| "?".into());
+                        println!("total: {}  usado: {}  disponível: {}", fmt(quota.total_bytes), fmt(quota.used_bytes), fmt(quota.available_bytes()));
+                        0
+                    }
+                    other => {
+                        eprintln!("resposta inesperada: {other:?}");
+                        1
+                    }
+                }
+            })
+            .await
+        }
+        other => {
+            eprintln!("comando desconhecido: {other}");
+            usage();
+            2
+        }
+    }
+}
+
+fn usage() {
+    eprintln!("uso: devcli <ping|status|accounts|connect|disconnect|ls|quota> — ver cabeçalho do código-fonte");
+}
+
+/// Lê o token IPC do diretório de dados e executa a operação com conexão pronta.
+async fn with_conn<F, Fut>(f: F) -> i32
+where
+    F: FnOnce(client::IpcConnection<clouddrive_ipc::transport::ClientStream>) -> Fut,
+    Fut: std::future::Future<Output = i32>,
+{
+    let token = match read_token() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("não foi possível ler o token IPC: {e}");
+            eprintln!("o daemon está rodando? (cargo run -p clouddrive-daemon --bin clouddrived)");
+            return 1;
+        }
+    };
+    match client::connect(&token).await {
+        Ok(conn) => f(conn).await,
+        Err(e) => {
+            eprintln!("falha ao conectar no daemon: {e}");
+            1
+        }
+    }
+}
+
+fn read_token() -> clouddrive_core::Result<String> {
+    let path = clouddrive_daemon::token_path()?;
+    Ok(std::fs::read_to_string(path)?.trim().to_string())
+}
+
+/// Fluxo completo de conexão: pede a URL ao daemon, abre o navegador e
+/// aguarda o evento de conclusão numa segunda conexão de eventos.
+async fn connect_flow(provider: ProviderKind) -> i32 {
+    let token = match read_token() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("não foi possível ler o token IPC: {e}");
+            return 1;
+        }
+    };
+    let mut conn = match client::connect(&token).await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("falha ao conectar no daemon: {e}");
+            return 1;
+        }
+    };
+
+    let url = match conn.call(&Request::ConnectAccount { provider }).await {
+        Ok(Response::AuthUrl { url, .. }) => url,
+        other => {
+            eprintln!("falha ao iniciar conexão: {other:?}");
+            return 1;
+        }
+    };
+
+    println!("abra esta URL no navegador para autorizar:\n\n  {url}\n");
+    if let Err(e) = open_browser(&url) {
+        println!("(não consegui abrir o navegador automaticamente: {e})");
+    }
+    println!("aguardando conclusão (até 5 minutos)…");
+
+    // Segunda conexão exclusiva para eventos.
+    let mut events = match client::connect(&token).await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("falha ao abrir conexão de eventos: {e}");
+            return 1;
+        }
+    };
+    if let Err(e) = events.call(&Request::SubscribeEvents).await {
+        eprintln!("falha ao assinar eventos: {e}");
+        return 1;
+    }
+
+    let wait = async {
+        loop {
+            match events.next_event().await {
+                Ok(Response::Event {
+                    event: DaemonEvent::AccountConnected { account },
+                }) => {
+                    println!("\n✓ conta conectada: {} ({})", account.label, account.id);
+                    println!("  usuário remoto: {}", account.remote_user.unwrap_or_else(|| "?".into()));
+                    return 0;
+                }
+                Ok(Response::Event {
+                    event: DaemonEvent::AccountConnectFailed { message, .. },
+                }) => {
+                    eprintln!("\n✗ conexão falhou: {message}");
+                    return 1;
+                }
+                Ok(_) => continue, // outros eventos: ignorar
+                Err(e) => {
+                    eprintln!("\nerro aguardando evento: {e}");
+                    return 1;
+                }
+            }
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(5 * 60), wait).await {
+        Ok(code) => code,
+        Err(_) => {
+            eprintln!("\ntempo esgotado aguardando a autorização");
+            1
+        }
+    }
+}
+
+/// Abre uma URL no navegador padrão do sistema, por plataforma.
+fn open_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        // rundll32 url.dll evita interpretação de metacaracteres do cmd.
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open").arg(url).spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(url).spawn()?;
+    }
+    Ok(())
+}

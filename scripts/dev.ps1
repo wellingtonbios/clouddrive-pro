@@ -17,7 +17,9 @@ $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "C:\Use
 $daemonExe = Join-Path $targetDir "debug\clouddrived.exe"
 
 Write-Host "==> Iniciando clouddrived em nova janela..." -ForegroundColor Cyan
-Start-Process -FilePath $daemonExe
+# WorkingDirectory na raiz do repo: o daemon carrega o .env (credenciais
+# OAuth de desenvolvimento) procurando a partir do diretório de trabalho.
+Start-Process -FilePath $daemonExe -WorkingDirectory $root
 
 Write-Host "==> Subindo a interface desktop (pnpm tauri dev)..." -ForegroundColor Cyan
 Set-Location "$root\apps\desktop"

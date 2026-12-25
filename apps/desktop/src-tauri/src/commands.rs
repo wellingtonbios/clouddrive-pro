@@ -16,7 +16,7 @@ pub struct DaemonConnectionStatus {
     pub detail: Option<String>,
 }
 
-fn read_ipc_token() -> Result<String, String> {
+pub(crate) fn read_ipc_token() -> Result<String, String> {
     let path = clouddrive_settings::paths::data_dir()
         .map_err(|e| e.to_string())?
         .join("ipc-token");
@@ -148,3 +148,81 @@ pub async fn set_setting(key: String, value: serde_json::Value) -> Result<(), St
 pub async fn detect_fs_backends() -> serde_json::Value {
     serde_json::to_value(clouddrive_mount::detect::detect_backends()).unwrap_or(serde_json::Value::Null)
 }
+
+/// Inicia a conexão de uma conta de nuvem. Retorna a URL de autorização que
+/// a UI deve abrir no navegador — a conclusão chega pelo evento `daemon-event`.
+#[tauri::command]
+pub async fn connect_account(provider: String) -> Result<String, String> {
+    let kind = match provider.as_str() {
+        "google_drive" | "google" => clouddrive_core::ProviderKind::GoogleDrive,
+        "one_drive" | "onedrive" | "microsoft" => clouddrive_core::ProviderKind::OneDrive,
+        other => return Err(format!("provedor não suportado nesta versão: {other}")),
+    };
+    match call_daemon(&Request::ConnectAccount { provider: kind }).await? {
+        Response::AuthUrl { url, .. } => Ok(url),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+/// Abre uma URL no navegador padrão do sistema operacional.
+/// O consentimento OAuth pertence ao navegador real do usuário — a webview
+/// do app não deve navegar para fora (e o loopback retorna para o daemon).
+#[tauri::command]
+pub async fn open_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")) {
+        return Err("apenas URLs https (ou loopback de desenvolvimento) podem ser abertas".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &url])
+            .spawn()
+            .map_err(|e| format!("falha ao abrir navegador: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("falha ao abrir navegador: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("falha ao abrir navegador: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn disconnect_account(id: String) -> Result<(), String> {
+    let uuid = uuid::Uuid::parse_str(&id).map_err(|_| "identificador de conta inválido".to_string())?;
+    match call_daemon(&Request::DisconnectAccount { id: uuid }).await? {
+        Response::Ok => Ok(()),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+/// Lista uma pasta remota de uma conta — navegação real na nuvem.
+#[tauri::command]
+pub async fn list_remote_files(account_id: String, parent: Option<String>) -> Result<serde_json::Value, String> {
+    let uuid = uuid::Uuid::parse_str(&account_id).map_err(|_| "identificador de conta inválido".to_string())?;
+    match call_daemon(&Request::ListRemoteFiles { account_id: uuid, parent, page: None }).await? {
+        Response::RemoteFiles { entries, next_page } => {
+            serde_json::to_value(serde_json::json!({ "entries": entries, "next_page": next_page })).map_err(|e| e.to_string())
+        }
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+#[tauri::command]
+pub async fn get_account_quota(account_id: String) -> Result<serde_json::Value, String> {
+    let uuid = uuid::Uuid::parse_str(&account_id).map_err(|_| "identificador de conta inválido".to_string())?;
+    match call_daemon(&Request::GetAccountQuota { account_id: uuid }).await? {
+        Response::QuotaInfo { quota } => serde_json::to_value(quota).map_err(|e| e.to_string()),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+

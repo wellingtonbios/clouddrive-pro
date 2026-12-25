@@ -19,18 +19,18 @@ mod tests {
     use std::time::Duration;
 
     /// Os testes deste módulo manipulam a variável de ambiente global
-    /// CLOUDDRIVE_IPC_ENDPOINT — precisam rodar serializados.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// CLOUDDRIVE_IPC_ENDPOINT — precisam rodar serializados — daí o Mutex async.
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().await
     }
 
     /// Roundtrip real de ponta a ponta: servidor aceita conexão, valida o
     /// handshake, responde Ping com Pong — mesmo caminho de código do daemon.
     #[tokio::test]
     async fn roundtrip_servidor_cliente() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         std::env::set_var("CLOUDDRIVE_IPC_ENDPOINT", format!("clouddrive-test-{}", uuid::Uuid::new_v4()));
         let token = "token-de-teste";
 
@@ -68,7 +68,7 @@ mod tests {
 
     #[tokio::test]
     async fn handshake_com_token_errado_e_rejeitado() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         std::env::set_var("CLOUDDRIVE_IPC_ENDPOINT", format!("clouddrive-test-{}", uuid::Uuid::new_v4()));
 
         let server_task = tokio::spawn(async move {

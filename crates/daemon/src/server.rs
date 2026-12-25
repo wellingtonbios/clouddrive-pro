@@ -1,16 +1,19 @@
 //! Servidor IPC do daemon: autenticação por token, despacho de requisições,
 //! broadcast de eventos para clientes inscritos.
 
+use clouddrive_auth::{KeyringTokenStore, Session, TokenStore};
 use clouddrive_core::Result;
 use clouddrive_ipc::protocol::{self, DaemonStatus, Request, Response, PROTOCOL_VERSION};
 use clouddrive_ipc::transport::{read_frame, server::IpcListener, write_frame};
 use clouddrive_settings::SettingsStore;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, watch, Mutex};
 use tracing::{debug, info, instrument, warn};
+use uuid::Uuid;
 
 /// Capacidade do canal de eventos — clientes lentos perdem eventos antigos
 /// em vez de bloquear o daemon (a UI tolera perda; o histórico fica no SQLite).
@@ -24,10 +27,25 @@ pub struct DaemonState {
     pub shutdown_tx: watch::Sender<bool>,
     /// Contador de conexões para diagnóstico.
     pub connections: AtomicU64,
+    /// Cofre de tokens do sistema operacional (Windows Credential Manager).
+    pub token_store: Arc<dyn TokenStore>,
+    /// Sessões de token por conta — construídas sob demanda, o cofre
+    /// continua sendo a fonte da verdade.
+    pub sessions: Mutex<HashMap<Uuid, Arc<Session>>>,
 }
 
 impl DaemonState {
     pub fn new(store: SettingsStore, auth_token: String, shutdown_tx: watch::Sender<bool>) -> Self {
+        Self::with_token_store(store, auth_token, shutdown_tx, Arc::new(KeyringTokenStore::new()))
+    }
+
+    /// Construtor com cofre injetado — os testes usam o cofre em memória.
+    pub fn with_token_store(
+        store: SettingsStore,
+        auth_token: String,
+        shutdown_tx: watch::Sender<bool>,
+        token_store: Arc<dyn TokenStore>,
+    ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             store,
@@ -36,7 +54,15 @@ impl DaemonState {
             events,
             shutdown_tx,
             connections: AtomicU64::new(0),
+            token_store,
+            sessions: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Emite um evento para todos os clientes inscritos. Ausência de
+    /// assinantes não é erro — eventos são efêmeros por natureza.
+    pub fn emit(&self, event: protocol::DaemonEvent) {
+        let _ = self.events.send(protocol::Response::Event { event });
     }
 
     pub async fn status(&self) -> DaemonStatus {
@@ -196,6 +222,32 @@ async fn dispatch(request: Request, state: &Arc<DaemonState>) -> Response {
                 Ok(Response::Error {
                     message: "montagem de unidades será implementada na Fase 3 (driver de filesystem virtual)".into(),
                 })
+            }
+            Request::ConnectAccount { provider } => {
+                let url = crate::accounts::begin_connect(state, provider).await?;
+                Ok(Response::AuthUrl { provider, url })
+            }
+            Request::DisconnectAccount { id } => {
+                crate::accounts::disconnect(state, id).await?;
+                state.emit(protocol::DaemonEvent::AccountDisconnected { id });
+                Ok(Response::Ok)
+            }
+            Request::ListRemoteFiles { account_id, parent, page } => {
+                let provider = crate::accounts::provider_for(state, account_id).await?;
+                // Sem pasta informada, listamos a raiz da conta.
+                let parent_id = match parent {
+                    Some(p) => p,
+                    None => provider.root_id().await?,
+                };
+                let listing = provider.list_files(&parent_id, page).await?;
+                Ok(Response::RemoteFiles {
+                    entries: listing.entries,
+                    next_page: listing.next_page,
+                })
+            }
+            Request::GetAccountQuota { account_id } => {
+                let provider = crate::accounts::provider_for(state, account_id).await?;
+                Ok(Response::QuotaInfo { quota: provider.get_quota().await? })
             }
             Request::SubscribeEvents => Ok(Response::Ok), // tratado no laço da conexão
             Request::Shutdown => {

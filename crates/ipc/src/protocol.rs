@@ -4,7 +4,7 @@
 //! pelo campo `version` do Hello inicial; evoluções futuras devem manter
 //! compatibilidade de leitura.
 
-use clouddrive_core::{Account, DriveConfig};
+use clouddrive_core::{Account, DriveConfig, FileEntry, FileId, PageToken, ProviderKind, Quota};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -28,6 +28,22 @@ pub enum Request {
     /// Solicita montagem de uma unidade já configurada (Fase 3).
     MountDrive { id: Uuid },
     UnmountDrive { id: Uuid },
+    /// Inicia a conexão de uma conta de nuvem: o daemon abre o fluxo OAuth
+    /// loopback e responde imediatamente com a URL que a UI deve abrir no
+    /// navegador do usuário. O resultado chega pelos eventos
+    /// `account_connected` / `account_connect_failed`.
+    ConnectAccount { provider: ProviderKind },
+    /// Desconecta: remove a conta, seus tokens do cofre e as unidades dela.
+    DisconnectAccount { id: Uuid },
+    /// Lista uma pasta remota de uma conta conectada (navegação, validação,
+    /// seletores de pasta da UI). `parent` None = raiz da conta.
+    ListRemoteFiles {
+        account_id: Uuid,
+        parent: Option<FileId>,
+        page: Option<PageToken>,
+    },
+    /// Cota de armazenamento da conta, consultada ao provedor em tempo real.
+    GetAccountQuota { account_id: Uuid },
     /// Assina eventos em tempo real (progresso, acessos, erros).
     SubscribeEvents,
     Shutdown,
@@ -44,6 +60,11 @@ pub enum Response {
     Accounts { items: Vec<Account> },
     Drives { items: Vec<DriveConfig> },
     Setting { key: String, value: serde_json::Value },
+    /// Resposta imediata de ConnectAccount: URL de autorização para a UI
+    /// abrir no navegador do sistema.
+    AuthUrl { provider: ProviderKind, url: String },
+    RemoteFiles { entries: Vec<FileEntry>, next_page: Option<PageToken> },
+    QuotaInfo { quota: Quota },
     Ok,
     /// Erro de execução de um pedido válido — transporte funcionou.
     Error { message: String },
@@ -70,6 +91,11 @@ pub enum DaemonEvent {
     DriveError { id: Uuid, message: String },
     TransferProgress { id: Uuid, transferred: u64, total: u64 },
     TransferFinished { id: Uuid, success: bool, error: Option<String> },
+    /// Conta de nuvem conectada com sucesso após o fluxo OAuth no navegador.
+    AccountConnected { account: Account },
+    /// O fluxo de conexão falhou (usuário negou, timeout, erro de rede).
+    AccountConnectFailed { provider: ProviderKind, message: String },
+    AccountDisconnected { id: Uuid },
     /// Monitoramento de acesso a arquivos (seção 9) — alimenta a tela em tempo real.
     FileAccess(FileAccessEvent),
 }

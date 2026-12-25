@@ -44,6 +44,37 @@ export interface Account {
   connected_at: string;
 }
 
+export interface RemoteFileEntry {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  kind: "file" | "folder" | "shortcut";
+  size: number;
+  mime_type: string | null;
+  modified_at: string | null;
+  shared: boolean;
+}
+
+export interface RemoteFilesPage {
+  entries: RemoteFileEntry[];
+  next_page: string | null;
+}
+
+export interface Quota {
+  total_bytes: number | null;
+  used_bytes: number | null;
+}
+
+// Eventos do daemon reemitidos pelo shell (campo `kind` em snake_case).
+// Campos opcionais conforme a variante — o frontend só lê o que lhe interessa.
+export interface DaemonEventPayload {
+  kind: string;
+  account?: Account;
+  provider?: string;
+  message?: string;
+  id?: string;
+}
+
 export const api = {
   getDaemonStatus: () => invoke<DaemonConnectionStatus>("get_daemon_status"),
   startDaemon: () => invoke<string>("start_daemon"),
@@ -52,4 +83,10 @@ export const api = {
   getSetting: (key: string) => invoke<unknown>("get_setting", { key }),
   setSetting: (key: string, value: unknown) => invoke<void>("set_setting", { key, value }),
   detectFsBackends: () => invoke<BackendAvailability[]>("detect_fs_backends"),
+  connectAccount: (provider: string) => invoke<string>("connect_account", { provider }),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
+  disconnectAccount: (id: string) => invoke<void>("disconnect_account", { id }),
+  listRemoteFiles: (accountId: string, parent?: string) =>
+    invoke<RemoteFilesPage>("list_remote_files", { accountId, parent: parent ?? null }),
+  getAccountQuota: (accountId: string) => invoke<Quota>("get_account_quota", { accountId }),
 };

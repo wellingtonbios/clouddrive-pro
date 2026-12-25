@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 clouddrive-core = { path = "../core" }
-# clouddrive-auth entra na Fase 2, junto com as operações autenticadas.
+clouddrive-auth = { path = "../auth" }
 async-trait.workspace = true
 bytes.workspace = true
 chrono.workspace = true

@@ -12,7 +12,10 @@ chrono.workspace = true
 futures.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
+# tokio apenas para os testes (o crate em si é agnóstico de runtime).
 [dev-dependencies]
+tokio.workspace = true
 serde_json.workspace = true

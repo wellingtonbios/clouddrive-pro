@@ -68,7 +68,7 @@ export default function App() {
           </div>
           <div>
             <div className="text-sm font-semibold leading-tight">{t("app.name")}</div>
-            <div className="text-xs text-slate-500">v0.1.0 · Fase 1</div>
+            <div className="text-xs text-slate-500">v0.1.0 · Fase 2</div>
           </div>
         </div>
         <nav className="flex-1 space-y-0.5 px-2">
