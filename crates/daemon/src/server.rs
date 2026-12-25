@@ -1,0 +1,210 @@
+//! Servidor IPC do daemon: autenticação por token, despacho de requisições,
+//! broadcast de eventos para clientes inscritos.
+
+use clouddrive_core::Result;
+use clouddrive_ipc::protocol::{self, DaemonStatus, Request, Response, PROTOCOL_VERSION};
+use clouddrive_ipc::transport::{read_frame, server::IpcListener, write_frame};
+use clouddrive_settings::SettingsStore;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{broadcast, watch};
+use tracing::{debug, info, instrument, warn};
+
+/// Capacidade do canal de eventos — clientes lentos perdem eventos antigos
+/// em vez de bloquear o daemon (a UI tolera perda; o histórico fica no SQLite).
+const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+pub struct DaemonState {
+    pub store: SettingsStore,
+    pub started: Instant,
+    pub auth_token: String,
+    pub events: broadcast::Sender<protocol::Response>,
+    pub shutdown_tx: watch::Sender<bool>,
+    /// Contador de conexões para diagnóstico.
+    pub connections: AtomicU64,
+}
+
+impl DaemonState {
+    pub fn new(store: SettingsStore, auth_token: String, shutdown_tx: watch::Sender<bool>) -> Self {
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        Self {
+            store,
+            started: Instant::now(),
+            auth_token,
+            events,
+            shutdown_tx,
+            connections: AtomicU64::new(0),
+        }
+    }
+
+    pub async fn status(&self) -> DaemonStatus {
+        let accounts = self.store.list_accounts().await.map(|a| a.len()).unwrap_or(0);
+        let drives = self.store.list_drives().await.map(|d| d.len()).unwrap_or(0);
+        DaemonStatus {
+            version: env!("CARGO_PKG_VERSION").into(),
+            uptime_secs: self.started.elapsed().as_secs(),
+            accounts,
+            drives_configured: drives,
+            drives_mounted: 0,  // montagem real: Fase 3
+            transfers_active: 0, // motor de transferências: Fase 4
+            cache_bytes: 0,      // cache: Fase 4
+        }
+    }
+}
+
+/// Executa o laço principal do daemon até receber shutdown.
+pub async fn run(state: Arc<DaemonState>, mut shutdown: watch::Receiver<bool>) -> Result<()> {
+    let mut listener = IpcListener::bind()?;
+    info!(endpoint = %clouddrive_ipc::endpoint_name(), "servidor IPC escutando");
+
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                info!("encerramento solicitado");
+                break;
+            }
+            accept = listener.accept() => {
+                match accept {
+                    Ok(stream) => {
+                        let state = Arc::clone(&state);
+                        tokio::spawn(async move {
+                            if let Err(e) = handle_connection(stream, state).await {
+                                debug!(error = %e, "conexão IPC encerrada");
+                            }
+                        });
+                    }
+                    Err(e) => warn!(error = %e, "falha ao aceitar conexão IPC"),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[instrument(skip_all)]
+async fn handle_connection<S>(mut stream: S, state: Arc<DaemonState>) -> Result<()>
+where
+    S: AsyncReadExt + AsyncWriteExt + Unpin + Send + 'static,
+{
+    state.connections.fetch_add(1, Ordering::Relaxed);
+
+    // 1. Handshake obrigatório — primeiro frame deve ser Hello com o token correto.
+    let frame = match read_frame(&mut stream).await? {
+        Some(f) => f,
+        None => return Ok(()),
+    };
+    let hello: Request = protocol::decode(&frame)?;
+    match hello {
+        Request::Hello { auth_token, .. } if auth_token == state.auth_token => {
+            let payload = protocol::encode(&Response::HelloOk { version: PROTOCOL_VERSION })?;
+            write_frame(&mut stream, &payload).await?;
+        }
+        Request::Hello { .. } => {
+            warn!("tentativa de conexão IPC com token inválido");
+            let payload = protocol::encode(&Response::Error { message: "token de autorização inválido".into() })?;
+            write_frame(&mut stream, &payload).await?;
+            return Ok(());
+        }
+        _ => {
+            let payload = protocol::encode(&Response::Error { message: "primeiro frame deve ser Hello".into() })?;
+            write_frame(&mut stream, &payload).await?;
+            return Ok(());
+        }
+    }
+
+    // 2. Laço de requisições; SubscribeEvents passa a intercalar eventos nesta conexão.
+    let mut events_rx: Option<broadcast::Receiver<protocol::Response>> = None;
+    loop {
+        tokio::select! {
+            frame = read_frame(&mut stream) => {
+                let frame = match frame? {
+                    Some(f) => f,
+                    None => return Ok(()), // cliente desconectou
+                };
+                let request: Request = match protocol::decode(&frame) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let payload = protocol::encode(&Response::Error { message: e.to_string() })?;
+                        write_frame(&mut stream, &payload).await?;
+                        continue;
+                    }
+                };
+
+                if matches!(request, Request::SubscribeEvents) {
+                    events_rx = Some(state.events.subscribe());
+                    let payload = protocol::encode(&Response::Ok)?;
+                    write_frame(&mut stream, &payload).await?;
+                    continue;
+                }
+
+                let is_shutdown = matches!(request, Request::Shutdown);
+                let response = dispatch(request, &state).await;
+                let payload = protocol::encode(&response)?;
+                write_frame(&mut stream, &payload).await?;
+                if is_shutdown {
+                    return Ok(());
+                }
+            }
+            event = async { events_rx.as_mut().expect("guard garante Some").recv().await }, if events_rx.is_some() => {
+                match event {
+                    Ok(ev) => {
+                        let payload = protocol::encode(&ev)?;
+                        write_frame(&mut stream, &payload).await?;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        debug!(perdidos = n, "cliente de eventos lento — eventos antigos descartados");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        events_rx = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn dispatch(request: Request, state: &Arc<DaemonState>) -> Response {
+    use clouddrive_core::Error;
+    let result: Result<Response> = async {
+        match request {
+            Request::Hello { .. } => Ok(Response::Error { message: "handshake já concluído".into() }),
+            Request::Ping => Ok(Response::Pong { uptime_secs: state.started.elapsed().as_secs() }),
+            Request::GetStatus => Ok(Response::Status { status: state.status().await }),
+            Request::ListAccounts => Ok(Response::Accounts { items: state.store.list_accounts().await? }),
+            Request::ListDrives => Ok(Response::Drives { items: state.store.list_drives().await? }),
+            Request::UpsertDrive { drive } => {
+                state.store.upsert_drive(&drive).await?;
+                Ok(Response::Ok)
+            }
+            Request::DeleteDrive { id } => {
+                state.store.delete_drive(id).await?;
+                Ok(Response::Ok)
+            }
+            Request::GetSetting { key } => {
+                let value: serde_json::Value = state.store.get_setting(&key, serde_json::Value::Null).await?;
+                Ok(Response::Setting { key, value })
+            }
+            Request::SetSetting { key, value } => {
+                state.store.set_setting(&key, &value).await?;
+                Ok(Response::Ok)
+            }
+            // Montagem real chega na Fase 3 — resposta honesta em vez de simulação.
+            Request::MountDrive { id } | Request::UnmountDrive { id } => {
+                let _ = id;
+                Ok(Response::Error {
+                    message: "montagem de unidades será implementada na Fase 3 (driver de filesystem virtual)".into(),
+                })
+            }
+            Request::SubscribeEvents => Ok(Response::Ok), // tratado no laço da conexão
+            Request::Shutdown => {
+                let _ = state.shutdown_tx.send(true);
+                Ok(Response::Ok)
+            }
+        }
+    }
+    .await;
+
+    result.unwrap_or_else(|e: Error| Response::Error { message: e.to_string() })
+}

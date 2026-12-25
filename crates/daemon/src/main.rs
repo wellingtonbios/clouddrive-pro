@@ -1,0 +1,58 @@
+//! clouddrived — ponto de entrada do processo de fundo do CloudDrive Pro.
+//!
+//! Uso:
+//!   clouddrived           executa o daemon em primeiro plano (debug)
+//!   clouddrived --version imprime a versão
+//!
+//! Em produção o daemon é iniciado automaticamente no login (Fase 3) e,
+//! futuramente, como serviço do Windows para montagem antes do login (Fase 5).
+
+use clouddrive_daemon::{init_logging, load_or_create_ipc_token, server, server::DaemonState};
+use clouddrive_settings::{paths, SettingsStore};
+use std::sync::Arc;
+use tokio::sync::watch;
+use tracing::{error, info};
+
+#[tokio::main]
+async fn main() {
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("clouddrived {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    let _log_guard = match init_logging() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("falha ao inicializar logs: {e}");
+            None
+        }
+    };
+
+    if let Err(e) = run_daemon().await {
+        error!(error = %e, "daemon terminou com erro");
+        eprintln!("erro fatal: {e}");
+        std::process::exit(1);
+    }
+}
+
+async fn run_daemon() -> clouddrive_core::Result<()> {
+    let db_path = paths::database_path()?;
+    info!(path = %db_path.display(), "abrindo banco de dados");
+    let store = SettingsStore::open(&db_path).await?;
+
+    let token = load_or_create_ipc_token()?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let state = Arc::new(DaemonState::new(store, token, shutdown_tx));
+
+    // Ctrl+C → encerramento limpo: desmontar unidades, liberar locks, fechar IPC.
+    let shutdown_tx2 = state.shutdown_tx.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            info!("Ctrl+C recebido");
+            let _ = shutdown_tx2.send(true);
+        }
+    });
+
+    info!("clouddrived {} iniciado", env!("CARGO_PKG_VERSION"));
+    server::run(state, shutdown_rx).await
+}

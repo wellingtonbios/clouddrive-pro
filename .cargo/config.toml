@@ -1,0 +1,8 @@
+# ATENÇÃO: este workspace fica dentro de uma pasta sincronizada pelo OneDrive.
+# Compilar dentro dela geraria dezenas de milhares de arquivos sincronizados.
+# Por isso o target-dir fica FORA da árvore do OneDrive.
+#
+# Em outros computadores, ajuste este caminho ou exporte CARGO_TARGET_DIR
+# apontando para um diretório local fora de pastas sincronizadas.
+[build]
+target-dir = "C:/Users/welli/.clouddrive-build/target"

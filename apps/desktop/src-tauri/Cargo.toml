@@ -1,0 +1,24 @@
+[package]
+name = "clouddrive-desktop"
+description = "Aplicativo desktop CloudDrive Pro (shell Tauri — cliente IPC do daemon)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+clouddrive-core = { path = "../../../crates/core" }
+clouddrive-ipc = { path = "../../../crates/ipc" }
+clouddrive-settings = { path = "../../../crates/settings" }
+clouddrive-mount = { path = "../../../crates/mount" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

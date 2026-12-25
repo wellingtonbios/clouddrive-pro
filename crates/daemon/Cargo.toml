@@ -1,0 +1,36 @@
+[package]
+name = "clouddrive-daemon"
+description = "clouddrived — processo de fundo que hospeda montagens, transferências, cache e o servidor IPC"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clouddrive-core = { path = "../core" }
+clouddrive-settings = { path = "../settings" }
+clouddrive-ipc = { path = "../ipc" }
+clouddrive-mount = { path = "../mount" }
+clouddrive-monitor = { path = "../monitor" }
+clouddrive-locking = { path = "../locking" }
+chrono.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "clouddrived"
+path = "src/main.rs"
+
+[lib]
+name = "clouddrive_daemon"
+path = "src/lib.rs"

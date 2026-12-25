@@ -1,0 +1,78 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/auth",
+    "crates/provider-gdrive",
+    "crates/provider-onedrive",
+    "crates/cache",
+    "crates/transfer",
+    "crates/settings",
+    "crates/mount",
+    "crates/locking",
+    "crates/monitor",
+    "crates/ipc",
+    "crates/daemon",
+    "apps/desktop/src-tauri",
+]
+# crates/share (Fase 5) e crates/ffi (Fase 7, bindings UniFFI para mobile)
+# entram no workspace quando suas respectivas fases começarem.
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# async / runtime
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+async-trait = "0.1"
+bytes = "1"
+
+# serialização
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# erros e logs
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+
+# utilidades
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+parking_lot = "0.12"
+directories = "6"
+tempfile = "3"
+
+# http
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
+url = "2"
+
+# banco de dados
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "chrono", "uuid", "migrate", "macros"] }
+
+# criptografia
+aes-gcm = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.9"
+
+# segredos do sistema operacional
+keyring = { version = "3", features = ["windows-native", "sync-secret-service"] }
+
+# testes
+wiremock = "0.6"
+
+[profile.dev]
+opt-level = 1
+incremental = true
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,16 @@
+[package]
+name = "clouddrive-mount"
+description = "Abstração de sistema de arquivos virtual com backends plugáveis (WinFsp/Dokan no Windows, FUSE3 no Linux)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clouddrive-core = { path = "../core" }
+serde.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
