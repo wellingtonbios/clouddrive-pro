@@ -61,6 +61,39 @@ impl Report {
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Modo auxiliar de limpeza: apaga um item remoto pelo id.
+    // Uso: apitest probe <conta-id> <url-graph> — GET crua autenticada,
+    // imprime status e corpo. Ferramenta de diagnóstico de protocolo real.
+    if args.first().map(String::as_str) == Some("probe") {
+        let (Some(id_str), Some(url)) = (args.get(1), args.get(2)) else {
+            eprintln!("uso: apitest probe <conta-id> <url>");
+            std::process::exit(2);
+        };
+        let account_id = uuid::Uuid::parse_str(id_str).expect("uuid");
+        accounts::load_dotenv();
+        let db_path = paths::database_path().expect("caminho do banco");
+        let store = SettingsStore::open(&db_path).await.expect("abrir banco");
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+        let state = Arc::new(DaemonState::new(store, "apitest".into(), shutdown_tx));
+        let account = state
+            .store
+            .get_account(account_id)
+            .await
+            .expect("conta")
+            .expect("conta existe");
+        let session = accounts::session_for(&state, &account).await.expect("sessao");
+        let token = session.access_token().await.expect("token");
+        let resp = reqwest::Client::new()
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("http");
+        println!("status: {}", resp.status());
+        let body = resp.text().await.unwrap_or_default();
+        println!("{}", &body[..body.len().min(30000)]);
+        std::process::exit(0);
+    }
+
     // Uso: apitest rm <conta-id> <item-id>
     if args.first().map(String::as_str) == Some("rm") {
         let (Some(id_str), Some(item)) = (args.get(1), args.get(2)) else {

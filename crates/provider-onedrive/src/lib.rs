@@ -37,7 +37,7 @@ pub mod endpoints {
     pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
     /// Campos do driveItem solicitados nas listagens.
     pub const ITEM_FIELDS: &str =
-        "id,name,size,parentReference,createdDateTime,lastModifiedDateTime,eTag,file,folder,shared,deleted";
+        "id,name,size,parentReference,createdDateTime,lastModifiedDateTime,eTag,file,folder,remoteItem,shared,deleted";
 }
 
 /// Teto do upload simples (PUT content) documentado pela Graph: 4 MiB.
@@ -171,12 +171,39 @@ impl OneDriveProvider {
         .await
     }
 
+    /// Endereço de API de um item: IDs simples endereçam o drive do próprio
+    /// usuário (`/me/drive`); IDs compostos `drive!item` endereçam itens
+    /// remotos — pastas compartilhadas de outras contas — pelo endpoint
+    /// `/drives/{drive}` (mesmo token delegado, o acesso vem do
+    /// compartilhamento). É o que torna o atalho compartilhado navegável.
+    fn item_url(&self, id: &str) -> String {
+        match id.split_once(models::REMOTE_ID_SEP) {
+            Some((drive, item)) => format!("{}/drives/{}/items/{}", self.graph_base, drive, item),
+            None => format!("{}/me/drive/items/{}", self.graph_base, id),
+        }
+    }
+
+    /// Drive remoto de um id composto, se houver.
+    fn remote_drive_of(id: &str) -> Option<&str> {
+        id.split_once(models::REMOTE_ID_SEP).map(|(d, _)| d)
+    }
+
+    /// Propaga o contexto de drive remoto para entradas devolvidas pela API:
+    /// um item dentro de pasta compartilhada é nativamente remoto, mas a
+    /// Graph o devolve com id cru — sem o marcador, endereçamentos futuros
+    /// cairiam no `/me/drive` errado. Entradas que já são atalhos remotos
+    /// (compostas por natureza própria) não são reembrulhadas.
+    fn contextualize(entry: &mut FileEntry, drive: &str) {
+        if !entry.id.contains(models::REMOTE_ID_SEP) {
+            entry.id = format!("{drive}{}{}", models::REMOTE_ID_SEP, entry.id);
+        }
+    }
+
     /// URL de endereçamento por caminho dentro de uma pasta: `/items/{pai}:/{nome}:/...`.
     fn child_path_url(&self, parent: &FileId, name: &str, suffix: &str) -> String {
         format!(
-            "{}/me/drive/items/{}:/{}:/{}",
-            self.graph_base,
-            parent,
+            "{}:/{}:/{}",
+            self.item_url(parent),
             encode_path_segment(name),
             suffix
         )
@@ -246,7 +273,7 @@ impl OneDriveProvider {
         if_match: Option<&str>,
     ) -> Result<FileEntry> {
         let url = match existing_id {
-            Some(id) => format!("{}/me/drive/items/{}/content", self.graph_base, id),
+            Some(id) => format!("{}/content", self.item_url(id)),
             None => self.child_path_url(parent.expect("criação exige pai"), name, "content"),
         };
         let if_match = if_match.map(|s| s.to_string());
@@ -259,11 +286,16 @@ impl OneDriveProvider {
                 }
             })
             .await?;
-        Ok(item.into_entry())
+        let mut entry = item.into_entry();
+        let context = existing_id.and_then(|i| Self::remote_drive_of(i)).or_else(|| parent.and_then(|p| Self::remote_drive_of(p)));
+        if let Some(drive) = context {
+            Self::contextualize(&mut entry, drive);
+        }
+        Ok(entry)
     }
 
     /// Aguarda a conclusão da cópia assíncrona consultando o monitor.
-    async fn wait_copy(&self, monitor_url: &str) -> Result<FileEntry> {
+    async fn wait_copy(&self, monitor_url: &str, dest_drive: Option<String>) -> Result<FileEntry> {
         let deadline = std::time::Instant::now() + COPY_TIMEOUT;
         let mut interval = std::time::Duration::from_millis(400);
         // Cliente sem seguimento de redirects: a conclusão da cópia é sinalizada
@@ -298,7 +330,11 @@ impl OneDriveProvider {
                 if let Some(location) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) {
                     let url = location.to_string();
                     let item: models::DriveItem = self.request_json(Method::GET, &url, |r| r).await?;
-                    return Ok(item.into_entry());
+                    let mut entry = item.into_entry();
+                if let Some(drive) = &dest_drive {
+                    Self::contextualize(&mut entry, drive);
+                }
+                return Ok(entry);
                 }
             }
             if status.is_success() {
@@ -306,21 +342,39 @@ impl OneDriveProvider {
                     // Caminho real das contas pessoais: completed + resourceId.
                     if monitor.status.as_deref() == Some("completed") {
                         if let Some(resource_id) = monitor.resource_id {
-                            let url = format!("{}/me/drive/items/{}", self.graph_base, resource_id);
+                            // A cópia terminou no drive de destino — se era
+                            // remoto, o resourceId precisa do contexto dele.
+                            let resource_ref = match &dest_drive {
+                                Some(drive) => format!("{drive}{}{}", models::REMOTE_ID_SEP, resource_id),
+                                None => resource_id,
+                            };
+                            let url = self.item_url(&resource_ref);
                             let item: models::DriveItem = self.request_json(Method::GET, &url, |r| {
                                 r.query(&[("$select", endpoints::ITEM_FIELDS)])
                             })
                             .await?;
-                            return Ok(item.into_entry());
+                            let mut entry = item.into_entry();
+                if let Some(drive) = &dest_drive {
+                    Self::contextualize(&mut entry, drive);
+                }
+                return Ok(entry);
                         }
                         if let Some(location) = monitor.resource_location {
                             let item: models::DriveItem = self.request_json(Method::GET, &location, |r| r).await?;
-                            return Ok(item.into_entry());
+                            let mut entry = item.into_entry();
+                if let Some(drive) = &dest_drive {
+                    Self::contextualize(&mut entry, drive);
+                }
+                return Ok(entry);
                         }
                     }
                     if let Some(location) = monitor.resource_location {
                         let item: models::DriveItem = self.request_json(Method::GET, &location, |r| r).await?;
-                        return Ok(item.into_entry());
+                        let mut entry = item.into_entry();
+                if let Some(drive) = &dest_drive {
+                    Self::contextualize(&mut entry, drive);
+                }
+                return Ok(entry);
                     }
                     if monitor.status.as_deref() == Some("failed") {
                         return Err(Error::provider("onedrive", "cópia server-side falhou no servidor", None));
@@ -355,7 +409,7 @@ impl StorageProvider for OneDriveProvider {
         // é o token — usar qualquer outra coisa quebraria o contrato.
         let url = match &page {
             Some(next_link) => next_link.clone(),
-            None => format!("{}/me/drive/items/{}/children", self.graph_base, parent),
+            None => format!("{}/children", self.item_url(parent)),
         };
         let select = endpoints::ITEM_FIELDS;
         let configure = move |r: RequestBuilder| {
@@ -366,19 +420,29 @@ impl StorageProvider for OneDriveProvider {
             }
         };
         let list: models::ItemList = self.request_json(Method::GET, &url, configure).await?;
+        let mut entries: Vec<FileEntry> = list.value.unwrap_or_default().into_iter().map(|i| i.into_entry()).collect();
+        if let Some(drive) = Self::remote_drive_of(parent) {
+            for entry in &mut entries {
+                Self::contextualize(entry, drive);
+            }
+        }
         Ok(ListPage {
-            entries: list.value.unwrap_or_default().into_iter().map(|i| i.into_entry()).collect(),
+            entries,
             next_page: list.next_link,
         })
     }
 
     async fn get_metadata(&self, id: &FileId) -> Result<FileEntry> {
-        let url = format!("{}/me/drive/items/{}", self.graph_base, id);
+        let url = self.item_url(id);
         let select = endpoints::ITEM_FIELDS;
         let item: models::DriveItem = self
             .request_json(Method::GET, &url, move |r| r.query(&[("$select", select)]))
             .await?;
-        Ok(item.into_entry())
+        let mut entry = item.into_entry();
+        if let Some(drive) = Self::remote_drive_of(id) {
+            Self::contextualize(&mut entry, drive);
+        }
+        Ok(entry)
     }
 
     async fn root_id(&self) -> Result<FileId> {
@@ -393,7 +457,7 @@ impl StorageProvider for OneDriveProvider {
     }
 
     async fn read_file(&self, id: &FileId, range: Option<ByteRange>) -> Result<ByteStream> {
-        let url = format!("{}/me/drive/items/{}/content", self.graph_base, id);
+        let url = format!("{}/content", self.item_url(id));
         // A Graph responde 302 para uma URL pré-assinada de download; o reqwest
         // segue o redirect automaticamente, preserva Range e remove o bearer
         // ao trocar de host — comportamento correto para URLs pré-assinadas.
@@ -465,7 +529,7 @@ impl StorageProvider for OneDriveProvider {
         // Upload session para arquivos grandes.
         let (session_url, conflict) = match existing_id {
             Some(id) => (
-                format!("{}/me/drive/items/{}/createUploadSession", self.graph_base, id),
+                format!("{}/createUploadSession", self.item_url(id)),
                 "replace",
             ),
             None => (
@@ -508,46 +572,63 @@ impl StorageProvider for OneDriveProvider {
             .await
             .take()
             .ok_or_else(|| Error::provider("onedrive", "upload concluído sem resposta final do servidor", None))?;
-        Ok(item.into_entry())
+        let mut entry = item.into_entry();
+        let context = existing_id.and_then(|i| Self::remote_drive_of(i)).or_else(|| parent.and_then(|p| Self::remote_drive_of(p)));
+        if let Some(drive) = context {
+            Self::contextualize(&mut entry, drive);
+        }
+        Ok(entry)
     }
 
     async fn create_folder(&self, parent: &FileId, name: &str) -> Result<FileEntry> {
-        let url = format!("{}/me/drive/items/{}/children", self.graph_base, parent);
+        let url = format!("{}/children", self.item_url(parent));
         let body = models::CreateFolderBody {
             name,
             folder: serde_json::json!({}),
             conflict_behavior: "fail",
         };
         let item: models::DriveItem = self.request_json(Method::POST, &url, move |r| r.json(&body)).await?;
-        Ok(item.into_entry())
+        let mut entry = item.into_entry();
+        if let Some(drive) = Self::remote_drive_of(parent) {
+            Self::contextualize(&mut entry, drive);
+        }
+        Ok(entry)
     }
 
     async fn rename(&self, id: &FileId, new_name: &str) -> Result<FileEntry> {
-        let url = format!("{}/me/drive/items/{}", self.graph_base, id);
+        let url = self.item_url(id);
         let body = models::RenameBody { name: new_name };
         let select = endpoints::ITEM_FIELDS;
         let item: models::DriveItem = self
             .request_json(Method::PATCH, &url, move |r| r.query(&[("$select", select)]).json(&body))
             .await?;
-        Ok(item.into_entry())
+        let mut entry = item.into_entry();
+        if let Some(drive) = Self::remote_drive_of(id) {
+            Self::contextualize(&mut entry, drive);
+        }
+        Ok(entry)
     }
 
     async fn move_file(&self, id: &FileId, new_parent: &FileId) -> Result<FileEntry> {
-        let url = format!("{}/me/drive/items/{}", self.graph_base, id);
+        let url = self.item_url(id);
         let body = models::MoveBody {
-            parent_reference: models::ParentRef { id: new_parent },
+            parent_reference: models::ParentRef::for_target(new_parent),
         };
         let select = endpoints::ITEM_FIELDS;
         let item: models::DriveItem = self
             .request_json(Method::PATCH, &url, move |r| r.query(&[("$select", select)]).json(&body))
             .await?;
-        Ok(item.into_entry())
+        let mut entry = item.into_entry();
+        if let Some(drive) = Self::remote_drive_of(new_parent) {
+            Self::contextualize(&mut entry, drive);
+        }
+        Ok(entry)
     }
 
     async fn copy_file(&self, id: &FileId, new_parent: &FileId, new_name: &str) -> Result<FileEntry> {
-        let url = format!("{}/me/drive/items/{}/copy", self.graph_base, id);
+        let url = format!("{}/copy", self.item_url(id));
         let body = models::CopyBody {
-            parent_reference: models::ParentRef { id: new_parent },
+            parent_reference: models::ParentRef::for_target(new_parent),
             name: new_name,
         };
         // A cópia é um trabalho assíncrono: 202 + Location do monitor.
@@ -563,7 +644,7 @@ impl StorageProvider for OneDriveProvider {
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| Error::provider("onedrive", "cópia aceita sem URL de monitoramento", None))?
                 .to_string();
-            return self.wait_copy(&monitor).await;
+            return self.wait_copy(&monitor, Self::remote_drive_of(new_parent).map(str::to_string)).await;
         }
         if status.is_success() {
             // Algumas contas/versões respondem síncrono — aceitar com gratidão.
@@ -571,14 +652,18 @@ impl StorageProvider for OneDriveProvider {
                 .json()
                 .await
                 .map_err(|e| Error::provider("onedrive", format!("resposta de cópia inválida: {e}"), None))?;
-            return Ok(item.into_entry());
+            let mut entry = item.into_entry();
+            if let Some(drive) = Self::remote_drive_of(new_parent) {
+                Self::contextualize(&mut entry, drive);
+            }
+            return Ok(entry);
         }
         Err(self.classify_response(resp).await)
     }
 
     async fn delete(&self, id: &FileId) -> Result<()> {
         // A Graph move para a lixeira nativamente (recuperável no OneDrive).
-        let url = format!("{}/me/drive/items/{}", self.graph_base, id);
+        let url = self.item_url(id);
         with_retry(RetryPolicy::default(), tokio::time::sleep, || async {
             let resp = self.authed_response(&Method::DELETE, &url, &|r| r).await?;
             if resp.status().is_success() {
@@ -934,4 +1019,60 @@ mod tests {
     fn fragmento_e_multiplo_de_320kib() {
         assert_eq!(UPLOAD_FRAGMENT_SIZE % (320 * 1024), 0);
     }
+    #[tokio::test]
+    async fn listagem_de_pasta_remota_endereca_drive_da_origem() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/drives/drive-remoto/items/pasta-remota/children"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "value": [item_json("v1", "video.mp4")]
+            })))
+            .mount(&server)
+            .await;
+
+        let session = test_session(&server).await;
+        let p = provider(session, &server);
+        let page = p
+            .list_files(&"drive-remoto|pasta-remota".to_string(), None)
+            .await
+            .unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].name, "video.mp4");
+    }
+
+    #[tokio::test]
+    async fn copia_para_pasta_remota_informa_drive_no_corpo() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/me/drive/items/origem/copy"))
+            .and(body_partial_json(serde_json::json!({
+                "parentReference": { "id": "pasta-remota", "driveId": "drive-remoto" }
+            })))
+            .respond_with(ResponseTemplate::new(202).insert_header("Location", format!("{}/monitor", server.uri())))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/monitor"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "completed", "resourceId": "copia-final"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/drives/drive-remoto/items/copia-final"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(item_json("copia-final", "copia.txt")))
+            .mount(&server)
+            .await;
+
+        let session = test_session(&server).await;
+        let p = provider(session, &server);
+        let entry = p
+            .copy_file(&"origem".to_string(), &"drive-remoto|pasta-remota".to_string(), "copia.txt")
+            .await
+            .unwrap();
+        // O id devolvido carrega o contexto do drive remoto de destino.
+        assert_eq!(entry.id, "drive-remoto|copia-final");
+        assert_eq!(entry.name, "copia.txt");
+    }
 }
+

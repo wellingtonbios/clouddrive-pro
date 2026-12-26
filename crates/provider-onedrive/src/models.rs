@@ -15,8 +15,24 @@ pub struct DriveItem {
     pub parent_reference: Option<ParentReference>,
     pub file: Option<FileFacet>,
     pub folder: Option<FolderFacet>,
+    pub remote_item: Option<RemoteItem>,
     pub shared: Option<serde_json::Value>,
     pub deleted: Option<serde_json::Value>,
+}
+
+/// Faceta `remoteItem`: atalho para item que vive em OUTRO drive — caso
+/// clássico da pasta compartilhada de outra conta adicionada via "Adicionar
+/// atalho a Meus arquivos". O item local é só um elo; todo o conteúdo é
+/// endereçado pelo drive remoto.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteItem {
+    pub id: String,
+    pub size: Option<u64>,
+    pub e_tag: Option<String>,
+    pub file: Option<FileFacet>,
+    pub folder: Option<FolderFacet>,
+    pub parent_reference: Option<ParentReference>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -115,6 +131,22 @@ pub struct CopyBody<'a> {
 #[derive(Debug, Serialize)]
 pub struct ParentRef<'a> {
     pub id: &'a str,
+    /// Drive explícito — obrigatório quando o destino é uma pasta remota
+    /// (compartilhada de outra conta); omitido nos itens do próprio drive.
+    #[serde(rename = "driveId", skip_serializing_if = "Option::is_none")]
+    pub drive_id: Option<&'a str>,
+}
+
+impl<'a> ParentRef<'a> {
+    /// Constrói a referência a partir de um FileId — simples ou composto
+    /// `drive!item` (atalhos remotos). No composto, o id exposto à API é só
+    /// a parte do item e o drive vai no campo próprio.
+    pub fn for_target(id: &'a str) -> Self {
+        match id.split_once(REMOTE_ID_SEP) {
+            Some((drive, item)) => Self { id: item, drive_id: Some(drive) },
+            None => Self { id, drive_id: None },
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -135,12 +167,33 @@ pub fn parse_time(value: &Option<String>) -> Option<chrono::DateTime<chrono::Utc
         .map(|dt| dt.with_timezone(&chrono::Utc))
 }
 
+/// Separador do identificador composto `drive|item` — pipe jamais aparece
+/// nos IDs da Graph (hex ou GUID). ATENÇÃO: `!` NÃO serve de separador —
+/// IDs de contas pessoais já trazem `!` nativamente (`{cid}!{sufixo}`),
+/// colisão que truncaria todo endereçamento (descoberto na nuvem real).
+pub const REMOTE_ID_SEP: char = '|';
+
 impl DriveItem {
     pub fn into_entry(self) -> FileEntry {
-        let kind = if self.folder.is_some() { FileKind::Folder } else { FileKind::File };
+        // Atalho remoto (pasta compartilhada de outra conta): o item local é
+        // apenas um elo. Adotamos a identidade remota composta `drive!item`
+        // para que listagem/leitura/escrita enderecem o conteúdo real — o
+        // provedor traduz esse formato para o endpoint `/drives/{drive}`.
+        let remote_drive = self
+            .remote_item
+            .as_ref()
+            .and_then(|r| r.parent_reference.as_ref())
+            .and_then(|p| p.drive_id.clone());
+        let is_remote = remote_drive.is_some();
+        let kind = if self.folder.is_some() || self.remote_item.as_ref().is_some_and(|r| r.folder.is_some()) {
+            FileKind::Folder
+        } else {
+            FileKind::File
+        };
+        let file_facet = self.file.as_ref().or(self.remote_item.as_ref().and_then(|r| r.file.as_ref()));
         // Preferência de hash para integridade: sha256 > sha1 > quickXor
         // (contas pessoais frequentemente só trazem quickXor).
-        let hash = self.file.as_ref().and_then(|f| f.hashes.as_ref()).and_then(|h| {
+        let hash = file_facet.and_then(|f| f.hashes.as_ref()).and_then(|h| {
             if let Some(v) = &h.sha256_hash {
                 if !v.is_empty() {
                     return Some(ContentHash { kind: HashKind::Sha256, value: v.clone() });
@@ -156,20 +209,25 @@ impl DriveItem {
                 .filter(|v| !v.is_empty())
                 .map(|v| ContentHash { kind: HashKind::QuickXor, value: v.clone() })
         });
+        let id = match (remote_drive, self.remote_item.as_ref()) {
+            (Some(drive), Some(remote)) => format!("{drive}{REMOTE_ID_SEP}{}", remote.id),
+            _ => self.id,
+        };
         FileEntry {
-            id: self.id,
+            id,
             parent_id: self.parent_reference.as_ref().and_then(|p| p.id.clone()),
             name: self.name.unwrap_or_default(),
             kind,
-            size: self.size.unwrap_or(0),
-            mime_type: self.file.as_ref().and_then(|f| f.mime_type.clone()),
+            size: self.size.or(self.remote_item.as_ref().and_then(|r| r.size)).unwrap_or(0),
+            mime_type: file_facet.and_then(|f| f.mime_type.clone()),
             created_at: parse_time(&self.created_date_time),
             modified_at: parse_time(&self.last_modified_date_time),
             // eTag é o identificador de versão do item — usado nas escritas
-            // condicionais e na invalidação de cache.
-            version: self.e_tag,
+            // condicionais e na invalidação de cache. Em atalhos remotos, o
+            // eTag relevante é o do item verdadeiro no drive de origem.
+            version: self.e_tag.or(self.remote_item.as_ref().and_then(|r| r.e_tag.clone())),
             hash,
-            shared: self.shared.is_some(),
+            shared: self.shared.is_some() || is_remote,
             trashed: self.deleted.is_some(),
         }
     }
@@ -207,5 +265,48 @@ mod tests {
         });
         let item: DriveItem = serde_json::from_value(json).unwrap();
         assert_eq!(item.into_entry().kind, FileKind::Folder);
+    }
+
+    #[test]
+    fn atalho_remoto_vira_pasta_com_id_composto() {
+        // Forma real observada na Graph para "Adicionar atalho a Meus
+        // arquivos": o item local não tem facet folder — a pasta vive dentro
+        // de remoteItem, no drive de outra conta.
+        let json = serde_json::json!({
+            "id": "local-link-id",
+            "name": "Videos compartilhados",
+            "parentReference": { "id": "root-id", "driveId": "meu-drive" },
+            "remoteItem": {
+                "id": "remote-folder-id",
+                "size": 123456789,
+                "eTag": "etag-remota",
+                "folder": { "childCount": 42 },
+                "parentReference": { "driveId": "drive-de-outra-conta", "id": "root-remoto" }
+            }
+        });
+        let item: DriveItem = serde_json::from_value(json).unwrap();
+        let entry = item.into_entry();
+        assert_eq!(entry.kind, FileKind::Folder);
+        assert_eq!(entry.id, "drive-de-outra-conta|remote-folder-id");
+        // parent_id continua local — é onde o atalho aparece na árvore.
+        assert_eq!(entry.parent_id.as_deref(), Some("root-id"));
+        assert!(entry.shared);
+        assert_eq!(entry.version.as_deref(), Some("etag-remota"));
+        assert_eq!(entry.size, 123456789);
+    }
+
+    #[test]
+    fn parent_ref_de_composto_leva_drive_id() {
+        let r = ParentRef::for_target("drive-x|item-y");
+        assert_eq!(r.id, "item-y");
+        assert_eq!(r.drive_id, Some("drive-x"));
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["driveId"], "drive-x");
+
+        let local = ParentRef::for_target("item-simples");
+        assert_eq!(local.drive_id, None);
+        let json = serde_json::to_value(&local).unwrap();
+        // driveId omitido por completo — a Graph infere o drive do item.
+        assert!(json.get("driveId").is_none());
     }
 }

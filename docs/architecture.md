@@ -354,3 +354,52 @@ montagem falhar por driver ausente.
   persistente em `.cargo/config.toml` (`[env] LIBCLANG_PATH`).
 - Compartilhamento LAN é somente leitura nesta versão — escrita pela LAN
   exigiria escritas condicionais remotas e fica para revisão futura.
+
+## ADR-017 — Pastas compartilhadas de outras contas (`remoteItem`) com identidade composta `drive|item`
+
+**Status**: aceito — validado contra a nuvem real com a pasta compartilhada do usuário (2025-12).
+
+### Contexto
+
+No OneDrive, "Adicionar atalho a Meus arquivos" cria um item cujo conteúdo
+vive no drive de OUTRA conta. A Graph representa isso com a faceta
+`remoteItem`: o item local é só um elo — sem tratamento, ele aparecia como
+arquivo morto e a navegação era impossível (relato real do usuário: no
+RaiDrive funciona, aqui não).
+
+Duas armadilhas reais descobertas por probing direto da API (ferramenta nova:
+`apitest probe <conta> <url>` — GET crua autenticada):
+
+1. **IDs de contas pessoais já contêm `!` nativamente** (`{cid}!{sufixo}`) —
+   a primeira escolha de separador `!` truncava todo endereçamento e quebrou
+   até a listagem da raiz. Separador final: `|`, que jamais aparece em IDs.
+2. **Filhos de itens remotos não carregam marcador algum** — um arquivo dentro
+   da pasta compartilhada é devolvido com id cru e, sem contexto, cairia no
+   `/me/drive` errado. O provedor propaga o contexto do drive: todo entry
+   resolvido sob um pai composto `drive|item` é reembrulhado no mesmo drive,
+   inclusive resultados de escrita, rename, move e cópia.
+
+### Decisão
+
+- Entry de atalho remoto: `kind = Folder` (quando `remoteItem.folder`), id
+  composto `{driveId}|{itemId}`, `shared = true`.
+- Endereçamento: id com `|` → `/drives/{drive}/items/{item}`; sem `|` →
+  `/me/drive` (inalterado). Endereçamento por caminho (`/{nome}:/`) funciona
+  em endpoints `/drives/` — criação de arquivos dentro de pastas remotas usa
+  o mesmo código.
+- `parentReference` em copy/move ganha `driveId` quando o destino é remoto.
+- Cópia assíncrona resolve o `resourceId` no drive de destino correto.
+
+### Validado na nuvem real
+
+Navegação profunda com acentos (`Filmes/1 - Ação` — pasta de 739 GB de outra
+conta), leitura de vídeo com magic bytes MKV corretos, escrita e remoção de
+arquivo na pasta compartilhada — tudo pelo filesystem montado H:.
+
+### Limitação honesta
+
+`Personal Vault` também é remoteItem, mas o drive de cofre exige
+desbloqueio/identidade extra da Microsoft — navegar nele pode falhar com
+erro de permissão honesto até tratamento específico. Escrita em pastas
+compartilhadas depende da permissão dada pelo dono (erro 403 honesto se
+somente leitura).
