@@ -32,6 +32,12 @@ fn main() {
             commands::disconnect_account,
             commands::list_remote_files,
             commands::get_account_quota,
+            commands::list_mounts,
+            commands::mount_drive,
+            commands::unmount_drive,
+            commands::delete_drive,
+            commands::create_drive,
+            commands::set_drive_automount,
         ])
         .run(tauri::generate_context!())
         .expect("falha fatal ao executar o aplicativo desktop");

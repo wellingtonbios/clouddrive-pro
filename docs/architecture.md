@@ -258,8 +258,6 @@ em **539 s** (cada read de 4 KiB virava uma requisição HTTP síncrona).
 
 | Item | Por quê | Quando |
 |---|---|---|
-| Auto-mount na subida do daemon (`auto_mount` já persistido) | precisa de política de retry offline | Fase 3 final |
-| UI de unidades (montar/desmontar pelo Tauri) | IPC já suporta; falta a tela | Fase 3 final |
 | Shared Drives / bibliotecas SharePoint | escopo corporativo adicional | fase futura |
 | Tela de setup das credenciais OAuth na UI | hoje vêm de `.env`/ambiente em dev | Fase 4 |
 | Tray icon / autostart no login | depende das unidades existirem | Fase 4 |
@@ -283,7 +281,7 @@ em **539 s** (cada read de 4 KiB virava uma requisição HTTP síncrona).
   e `apitest` (conformidade + `rm` para limpeza).
 - Suíte `cargo test --workspace` verde; `clippy --all-targets -D warnings` limpo.
 
-## Estado da Fase 3 (montagem real — validada, integração final em andamento)
+## Estado da Fase 3 (concluída)
 
 - `CloudFs` completo com 12 testes unitários verdes: resolução de caminhos,
   caches positivo/negativo, write-back, ranges, segmentos de 1 MiB.
@@ -292,9 +290,14 @@ em **539 s** (cada read de 4 KiB virava uma requisição HTTP síncrona).
   (SHA-256 byte a byte), escrita com confirmação na nuvem, rename, delete,
   dança do Office, desmontagem limpa por IPC e por morte do processo.
 - Leitura sequencial de 2,4 MB: **539 s → 3,7 s** após cache de segmentos.
-- Integração daemon: `devcli drive-add/mount/unmount` operam via IPC; o
-  daemon é dono das montagens e desmonta tudo no encerramento; montagem sem
-  credenciais no cofre falha rápido com `NotAuthenticated` em vez de letra
-  morta (bug achado pelo teste e2e).
-- Pendente para fechar a fase: auto-mount, tela de unidades na UI, e a
-  integração final commitada.
+- Integração daemon: `devcli drive-add/mount/unmount/drive-del` operam via
+  IPC; o daemon é dono das montagens e desmonta tudo no encerramento;
+  montagem sem credenciais no cofre falha rápido com `NotAuthenticated` em
+  vez de letra morta (bug achado pelo teste e2e).
+- **Auto-mount validado ao vivo:** reiniciar o daemon sobe as unidades
+  marcadas sem nenhum comando — as letras reaparecem no Windows sozinhas
+  (3 tentativas espaçadas cobrem o boot, quando o serviço WinFsp pode ainda
+  não estar pronto; falhas definitivas viram log e montagem manual).
+- **Tela de unidades na UI desktop:** criar (conta + letra livre), montar,
+  desmontar, remover e alternar auto-mount — estado de montagem em tempo real
+  via `ListMounts` + eventos `drive_mounted`/`drive_unmounted`.

@@ -234,6 +234,10 @@ async fn dispatch(request: Request, state: &Arc<DaemonState>) -> Response {
                 state.store.set_setting(&key, &value).await?;
                 Ok(Response::Ok)
             }
+            Request::ListMounts => {
+                let ids = state.mounts.lock().await.keys().copied().collect();
+                Ok(Response::Mounts { ids })
+            }
             Request::MountDrive { id } => {
                 crate::mounts::mount_drive(state, id).await?;
                 state.emit(protocol::DaemonEvent::DriveMounted { id });

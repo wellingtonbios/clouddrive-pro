@@ -28,6 +28,10 @@ pub enum Request {
     /// Solicita montagem de uma unidade já configurada (Fase 3).
     MountDrive { id: Uuid },
     UnmountDrive { id: Uuid },
+    /// Quais unidades estão montadas AGORA — estado de runtime, distinto da
+    /// configuração persistida (ListDrives). A UI precisa dos dois para
+    /// desenhar o estado real dos botões.
+    ListMounts,
     /// Inicia a conexão de uma conta de nuvem: o daemon abre o fluxo OAuth
     /// loopback e responde imediatamente com a URL que a UI deve abrir no
     /// navegador do usuário. O resultado chega pelos eventos
@@ -59,6 +63,8 @@ pub enum Response {
     Status { status: DaemonStatus },
     Accounts { items: Vec<Account> },
     Drives { items: Vec<DriveConfig> },
+    /// Ids das unidades montadas neste momento (resposta a ListMounts).
+    Mounts { ids: Vec<Uuid> },
     Setting { key: String, value: serde_json::Value },
     /// Resposta imediata de ConnectAccount: URL de autorização para a UI
     /// abrir no navegador do sistema.

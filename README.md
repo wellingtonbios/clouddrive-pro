@@ -2,7 +2,7 @@
 
 Plataforma multiplataforma que monta armazenamento em nuvem (Google Drive, Microsoft OneDrive) como unidades de disco virtuais reais no Windows, Linux e Android — leitura sob demanda, transferências inteligentes entre nuvens, cache criptografado e gerenciamento centralizado de dispositivos.
 
-> **Estado atual: Fase 3 em andamento** — montagem real de unidades Windows funcionando: OneDrive e Google Drive montados como letras (G:/H:) pelo daemon, com listagem, leitura íntegra byte a byte, escrita, rename e delete validados contra as nuvens reais. Fase 2 concluída: provedores validados pela bateria `apitest` 19/19. Veja [docs/architecture.md](docs/architecture.md) para as decisões técnicas e o roadmap de fases.
+> **Estado atual: Fase 3 concluída** — unidades Windows reais montadas pelo daemon: OneDrive e Google Drive como letras no Explorer, com auto-mount na subida do serviço, tela de gerenciamento de unidades na UI e validação completa contra as nuvens reais. Veja [docs/architecture.md](docs/architecture.md) para as decisões técnicas e o roadmap de fases.
 
 ## Visão geral da arquitetura
 
@@ -85,7 +85,7 @@ mencionando `cargo.exe` e a Policy ID `{0283ac0f-fff1-49ae-ada1-8a933130cad6}`.
 |---|---|---|
 | 1 — Fundação | workspace, crates, SQLite, logs, IPC, shell desktop | **concluída** |
 | 2 — Integração com nuvem | OAuth Google/Microsoft real, operações de API | **concluída** |
-| 3 — Montagem Windows | backend WinFsp, unidades reais via daemon+IPC | **em andamento** — montagem validada; faltam auto-mount e tela de unidades |
+| 3 — Montagem Windows | backend WinFsp, unidades reais via daemon+IPC, auto-mount, tela de unidades | **concluída** |
 | 4 — Transferências e cache | filas, streaming nuvem→nuvem, criptografia | pendente |
 | 5 — Recursos avançados | locks distribuídos, monitoramento, compartilhamento LAN | pendente |
 | 6 — Linux | FUSE3, pacotes DEB/RPM | pendente |

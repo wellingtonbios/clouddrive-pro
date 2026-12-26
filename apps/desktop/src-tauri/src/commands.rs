@@ -205,6 +205,117 @@ pub async fn disconnect_account(id: String) -> Result<(), String> {
     }
 }
 
+/// Ids das unidades montadas neste momento — estado de runtime do daemon.
+#[tauri::command]
+pub async fn list_mounts() -> Result<Vec<String>, String> {
+    match call_daemon(&Request::ListMounts).await? {
+        Response::Mounts { ids } => Ok(ids.iter().map(|id| id.to_string()).collect()),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+/// Monta uma unidade configurada — a letra aparece no Explorer do Windows.
+/// Pode levar alguns segundos (construção do provedor + host WinFsp); por
+/// isso o timeout desta operação é maior que o das demais.
+#[tauri::command]
+pub async fn mount_drive(id: String) -> Result<(), String> {
+    let uuid = uuid::Uuid::parse_str(&id).map_err(|_| "identificador de unidade inválido".to_string())?;
+    let mut conn = connect().await?;
+    let response = tokio::time::timeout(Duration::from_secs(60), conn.call(&Request::MountDrive { id: uuid }))
+        .await
+        .map_err(|_| "tempo esgotado aguardando montagem — verifique o daemon".to_string())?
+        .map_err(|e| e.to_string())?;
+    match response {
+        Response::Ok => Ok(()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+#[tauri::command]
+pub async fn unmount_drive(id: String) -> Result<(), String> {
+    let uuid = uuid::Uuid::parse_str(&id).map_err(|_| "identificador de unidade inválido".to_string())?;
+    match call_daemon(&Request::UnmountDrive { id: uuid }).await? {
+        Response::Ok => Ok(()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+/// Remove a configuração de uma unidade — desmonta antes para nunca deixar
+/// montagem órfã de configuração.
+#[tauri::command]
+pub async fn delete_drive(id: String) -> Result<(), String> {
+    let uuid = uuid::Uuid::parse_str(&id).map_err(|_| "identificador de unidade inválido".to_string())?;
+    let _ = call_daemon(&Request::UnmountDrive { id: uuid }).await;
+    match call_daemon(&Request::DeleteDrive { id: uuid }).await? {
+        Response::Ok => Ok(()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+/// Cria a configuração de uma unidade para uma conta: letra escolhida pelo
+/// usuário, auto-mount ligado (a unidade volta sozinha ao iniciar) e o
+/// provedor derivado da conta — nunca assumido.
+#[tauri::command]
+pub async fn create_drive(account_id: String, letter: String) -> Result<String, String> {
+    let account_uuid = uuid::Uuid::parse_str(&account_id).map_err(|_| "identificador de conta inválido".to_string())?;
+    let letter_char = letter.chars().next().filter(|c| c.is_ascii_alphabetic())
+        .ok_or_else(|| "letra de unidade inválida".to_string())?;
+
+    let provider = match call_daemon(&Request::ListAccounts).await? {
+        Response::Accounts { items } => items
+            .iter()
+            .find(|a| a.id == account_uuid)
+            .map(|a| a.provider)
+            .ok_or_else(|| "conta não encontrada — conecte-a primeiro".to_string())?,
+        other => return Err(format!("resposta inesperada: {other:?}")),
+    };
+
+    let upper = letter_char.to_ascii_uppercase();
+    let drive = clouddrive_core::DriveConfig {
+        id: uuid::Uuid::new_v4(),
+        label: format!("CloudDrive {upper}:"),
+        letter: Some(upper),
+        mount_dir: None,
+        kind: clouddrive_core::MountKind::NetworkDrive,
+        provider,
+        account_id: account_uuid,
+        root_remote_id: String::new(),
+        access_mode: clouddrive_core::AccessMode::ReadWrite,
+        auto_mount: true,
+        cache_policy: clouddrive_core::CachePolicy::default(),
+        bandwidth: clouddrive_core::BandwidthLimit::default(),
+    };
+    let id = drive.id.to_string();
+    match call_daemon(&Request::UpsertDrive { drive }).await? {
+        Response::Ok => Ok(id),
+        Response::Error { message } => Err(message),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+/// Atualiza o auto-mount de uma unidade existente (configuração completa é
+/// regravada — o protocolo trabalha com o DriveConfig inteiro).
+#[tauri::command]
+pub async fn set_drive_automount(id: String, enabled: bool) -> Result<(), String> {
+    let uuid = uuid::Uuid::parse_str(&id).map_err(|_| "identificador de unidade inválido".to_string())?;
+    let mut drive = match call_daemon(&Request::ListDrives).await? {
+        Response::Drives { items } => items
+            .into_iter()
+            .find(|d| d.id == uuid)
+            .ok_or_else(|| "unidade não encontrada".to_string())?,
+        other => return Err(format!("resposta inesperada: {other:?}")),
+    };
+    drive.auto_mount = enabled;
+    match call_daemon(&Request::UpsertDrive { drive }).await? {
+        Response::Ok => Ok(()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
 /// Lista uma pasta remota de uma conta — navegação real na nuvem.
 #[tauri::command]
 pub async fn list_remote_files(account_id: String, parent: Option<String>) -> Result<serde_json::Value, String> {

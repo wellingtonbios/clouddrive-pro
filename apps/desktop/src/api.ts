@@ -89,4 +89,10 @@ export const api = {
   listRemoteFiles: (accountId: string, parent?: string) =>
     invoke<RemoteFilesPage>("list_remote_files", { accountId, parent: parent ?? null }),
   getAccountQuota: (accountId: string) => invoke<Quota>("get_account_quota", { accountId }),
+  listMounts: () => invoke<string[]>("list_mounts"),
+  mountDrive: (id: string) => invoke<void>("mount_drive", { id }),
+  unmountDrive: (id: string) => invoke<void>("unmount_drive", { id }),
+  deleteDrive: (id: string) => invoke<void>("delete_drive", { id }),
+  createDrive: (accountId: string, letter: string) => invoke<string>("create_drive", { accountId, letter }),
+  setDriveAutomount: (id: string, enabled: boolean) => invoke<void>("set_drive_automount", { id, enabled }),
 };
