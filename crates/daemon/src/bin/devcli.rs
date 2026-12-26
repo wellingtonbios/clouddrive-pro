@@ -307,6 +307,115 @@ async fn run(args: Vec<String>) -> i32 {
             })
             .await
         }
+        "copy" => {
+            // devcli copy <conta-origem> <arquivo-id> <conta-destino> <pasta-id>
+            let (Some(src_acc), Some(src_file), Some(dst_acc), Some(dst_folder)) = (
+                args.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()),
+                args.get(2).cloned(),
+                args.get(3).and_then(|s| uuid::Uuid::parse_str(s).ok()),
+                args.get(4).cloned(),
+            ) else {
+                eprintln!("uso: devcli copy <conta-origem> <arquivo-id> <conta-destino> <pasta-destino-id>");
+                return 2;
+            };
+            with_conn(|mut conn| async move {
+                match conn
+                    .call(&Request::CopyRemoteFile {
+                        source_account: src_acc,
+                        source_file: src_file,
+                        dest_account: dst_acc,
+                        dest_folder: dst_folder,
+                    })
+                    .await
+                {
+                    Ok(Response::TransferEnqueued { id }) => {
+                        println!("transferência enfileirada: {id} — acompanhe com 'devcli transfers'");
+                        0
+                    }
+                    Ok(Response::Error { message }) => {
+                        eprintln!("falha ao enfileirar: {message}");
+                        1
+                    }
+                    other => {
+                        eprintln!("resposta inesperada: {other:?}");
+                        1
+                    }
+                }
+            })
+            .await
+        }
+        "transfers" => with_conn(|mut conn| async move {
+            match conn.call(&Request::ListTransfers).await {
+                Ok(Response::Transfers { items }) => {
+                    if items.is_empty() {
+                        println!("fila vazia");
+                    }
+                    for t in items {
+                        let pct = t.transferred_bytes.checked_mul(100).and_then(|x| x.checked_div(t.total_bytes.max(1))).unwrap_or(0);
+                        println!(
+                            "{}  {:?}  {} → {}  {}% ({}/{})",
+                            t.id, t.state, t.source.display_path, t.destination.display_path, pct, t.transferred_bytes, t.total_bytes
+                        );
+                    }
+                    0
+                }
+                other => {
+                    eprintln!("resposta inesperada: {other:?}");
+                    1
+                }
+            }
+        })
+        .await,
+        "access" => with_conn(|mut conn| async move {
+            match conn.call(&Request::ListAccessEvents { limit: 30 }).await {
+                Ok(Response::AccessEvents { items }) => {
+                    if items.is_empty() {
+                        println!("nenhum evento de acesso registrado ainda");
+                    }
+                    for e in items {
+                        println!(
+                            "{}  {:?}  {}  {} (pid {})  {} bytes{}",
+                            e.at.format("%H:%M:%S"),
+                            e.operation,
+                            e.process_name.as_deref().unwrap_or("?"),
+                            e.path,
+                            e.pid,
+                            e.bytes,
+                            if e.success { "" } else { "  FALHOU" }
+                        );
+                    }
+                    0
+                }
+                other => {
+                    eprintln!("resposta inesperada: {other:?}");
+                    1
+                }
+            }
+        })
+        .await,
+        "history" => with_conn(|mut conn| async move {
+            match conn.call(&Request::ListTransferHistory { limit: 20 }).await {
+                Ok(Response::TransferHistory { items }) => {
+                    for h in items {
+                        println!(
+                            "{:?}  {} → {}  ({} bytes)  {:?}{}",
+                            h.kind,
+                            h.source_display,
+                            h.destination_display,
+                            h.size_bytes,
+                            h.status,
+                            h.error.map(|e| format!(" — {e}")).unwrap_or_default()
+                        );
+                    }
+                    0
+                }
+                other => {
+                    eprintln!("resposta inesperada: {other:?}");
+                    1
+                }
+            }
+        })
+        .await,
         other => {
             eprintln!("comando desconhecido: {other}");
             usage();

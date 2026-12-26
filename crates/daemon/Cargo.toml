@@ -7,12 +7,17 @@ license.workspace = true
 
 [dependencies]
 clouddrive-core = { path = "../core" }
+clouddrive-monitor = { path = "../monitor" }
 clouddrive-settings = { path = "../settings" }
 clouddrive-ipc = { path = "../ipc" }
 clouddrive-auth = { path = "../auth" }
 clouddrive-provider-gdrive = { path = "../provider-gdrive" }
 clouddrive-provider-onedrive = { path = "../provider-onedrive" }
 clouddrive-mount = { path = "../mount" }
+clouddrive-transfer = { path = "../transfer" }
+clouddrive-cache = { path = "../cache" }
+clouddrive-locking = { path = "../locking" }
+async-trait.workspace = true
 chrono.workspace = true
 futures.workspace = true
 bytes.workspace = true
@@ -27,6 +32,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 uuid.workspace = true
+hostname = "0.4"
+keyring.workspace = true
+base64.workspace = true
 
 [build-dependencies]
 winfsp = { version = "0.13", features = ["delayload"] }

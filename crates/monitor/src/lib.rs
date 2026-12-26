@@ -5,6 +5,10 @@
 //! alimenta a tela de monitoramento em tempo real e o histórico, além de
 //! calcular as taxas de transferência agregadas para o dashboard.
 
+pub mod process;
+
+pub use process::resolve_process_name;
+
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};

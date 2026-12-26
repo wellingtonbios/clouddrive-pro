@@ -7,6 +7,7 @@
 pub mod accounts;
 pub mod mounts;
 pub mod server;
+pub mod transfers;
 
 use clouddrive_core::Result;
 use clouddrive_settings::paths;

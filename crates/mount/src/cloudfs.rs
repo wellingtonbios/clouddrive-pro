@@ -112,6 +112,12 @@ struct WriteBuffer {
     /// `Some` quando o arquivo já existia na nuvem (overwrite); `None` para
     /// arquivo novo ainda não enviado.
     existing_id: Option<String>,
+    /// Versão remota no momento da materialização — base da escrita
+    /// condicional (seção 8): se a nuvem mudou desde então, o flush falha
+    /// explicitamente em vez de sobrescrever silenciosamente.
+    base_version: Option<String>,
+    /// Recurso de lock adquirido para este buffer — liberado no flush/close.
+    lock_resource: Option<String>,
     parent_canon: String,
     display_name: String,
 }
@@ -156,12 +162,24 @@ struct CloudFsState {
     /// Segmentos de leitura por caminho canônico do arquivo.
     segments: HashMap<String, SegmentCacheEntry>,
     quota: Option<(u64, u64, Instant)>,
+    /// Id cacheado da pasta oculta de marcadores de lock.
+    locks_dir_id: Option<String>,
 }
 
 /// Implementação de `FileSystemOps` sobre qualquer provedor de nuvem.
 pub struct CloudFs {
     provider: Arc<dyn StorageProvider>,
     state: Mutex<CloudFsState>,
+    /// Cache persistente de segmentos em disco (Fase 4) — compartilhado entre
+    /// montagens. As chaves carregam id+versão do arquivo, então conteúdo
+    /// obsoleto deixa de ser endereçado e expira por LRU/TTL.
+    disk_cache: Option<Arc<clouddrive_cache::DiskCache>>,
+    /// Registro de acessos por processo (seção 9) — alimenta a tela de
+    /// monitoramento em tempo real e o histórico de auditoria.
+    access_log: Option<(uuid::Uuid, Arc<clouddrive_monitor::AccessLog>)>,
+    /// Gerenciador de bloqueios (seção 8) — local serializa processos do
+    /// dispositivo; os marcadores na nuvem coordenam entre dispositivos.
+    locks: Option<Arc<clouddrive_locking::LockManager>>,
 }
 
 impl CloudFs {
@@ -175,8 +193,56 @@ impl CloudFs {
                 buffers: HashMap::new(),
                 segments: HashMap::new(),
                 quota: None,
+                locks_dir_id: None,
             }),
+            disk_cache: None,
+            access_log: None,
+            locks: None,
         }
+    }
+
+    /// Acopla o cache de disco criptografado — leituras passam a ter três
+    /// camadas: memória (quente) → disco (persistente) → rede.
+    pub fn with_disk_cache(mut self, cache: Arc<clouddrive_cache::DiskCache>) -> Self {
+        self.disk_cache = Some(cache);
+        self
+    }
+
+    /// Acopla o log de acessos — cada operação relevante passa a ser
+    /// registrada com PID e nome do processo originário.
+    pub fn with_access_log(mut self, drive_id: uuid::Uuid, log: Arc<clouddrive_monitor::AccessLog>) -> Self {
+        self.access_log = Some((drive_id, log));
+        self
+    }
+
+    /// Acopla o gerenciador de bloqueios — escritas passam a exigir lock
+    /// local e a escrever/verificar marcadores de lock na nuvem.
+    pub fn with_locks(mut self, locks: Arc<clouddrive_locking::LockManager>) -> Self {
+        self.locks = Some(locks);
+        self
+    }
+
+    /// Registra um evento de acesso — resolução de nome de processo é
+    /// feita aqui porque o processo pode terminar antes da consulta da UI.
+    fn record_access(
+        &self,
+        operation: clouddrive_monitor::AccessOperation,
+        path: &str,
+        pid: u32,
+        bytes: u64,
+        success: bool,
+    ) {
+        let Some((drive_id, log)) = &self.access_log else { return };
+        log.record(clouddrive_monitor::AccessEvent {
+            at: chrono::Utc::now(),
+            drive_id: *drive_id,
+            path: path.to_string(),
+            pid,
+            process_name: clouddrive_monitor::resolve_process_name(pid),
+            operation,
+            bytes,
+            success,
+        });
     }
 
     async fn root_id(&self) -> Result<String> {
@@ -319,18 +385,127 @@ impl CloudFs {
     /// inteiro (4 MiB) e as leituras subsequentes dentro dele saem da memória.
     /// Sem isso, cada fatia de poucos KiB lida pelo Windows custaria uma
     /// viagem de rede — medido na PoC: 2,4 MiB levavam ~9 minutos.
+    /// Pasta oculta de marcadores de lock na raiz da nuvem (seção 8) —
+    /// coordenação entre dispositivos sem servidor central. Criada sob demanda.
+    async fn locks_dir_id(&self) -> Result<String> {
+        const LOCKS_DIR: &str = ".clouddrive-locks";
+        {
+            let state = self.state.lock().await;
+            if let Some(id) = &state.locks_dir_id {
+                return Ok(id.clone());
+            }
+        }
+        let root = self.root_id().await?;
+        // Procura pasta existente; cria se ausente.
+        let mut page: Option<clouddrive_core::PageToken> = None;
+        loop {
+            let list = self.provider.list_files(&root, page).await?;
+            for e in &list.entries {
+                if e.kind == FileKind::Folder && e.name == LOCKS_DIR && !e.trashed {
+                    let mut state = self.state.lock().await;
+                    state.locks_dir_id = Some(e.id.clone());
+                    return Ok(e.id.clone());
+                }
+            }
+            match list.next_page {
+                Some(t) => page = Some(t),
+                None => break,
+            }
+        }
+        let created = self.provider.create_folder(&root, LOCKS_DIR).await?;
+        let mut state = self.state.lock().await;
+        state.locks_dir_id = Some(created.id.clone());
+        Ok(created.id)
+    }
+
+    /// Verifica o marcador de lock remoto e grava/renova o próprio.
+    /// Retorna Error::Locked quando outro dispositivo detém lock válido.
+    async fn enforce_cloud_lock(&self, file_id: &str) -> Result<()> {
+        let Some(locks) = &self.locks else { return Ok(()) };
+        let dir = self.locks_dir_id().await?;
+        let marker_name = format!("{file_id}.lock");
+
+        // Localiza marcador existente para este arquivo.
+        let mut marker_id: Option<String> = None;
+        let mut page: Option<clouddrive_core::PageToken> = None;
+        loop {
+            let list = self.provider.list_files(&dir, page).await?;
+            for e in &list.entries {
+                if e.name == marker_name && !e.trashed {
+                    marker_id = Some(e.id.clone());
+                }
+            }
+            match list.next_page {
+                Some(t) => page = Some(t),
+                None => break,
+            }
+        }
+
+        if let Some(mid) = &marker_id {
+            if let Ok(bytes) = self.read_remote_range(mid, 0, 4096).await {
+                if let Ok(lock) = serde_json::from_slice::<clouddrive_locking::FileLock>(&bytes) {
+                    if lock.device_id != locks.device_id() && !lock.is_expired() {
+                        return Err(Error::Locked(format!(
+                            "em edição no dispositivo '{}' até {}",
+                            lock.device_name,
+                            lock.expires_at.format("%H:%M")
+                        )));
+                    }
+                }
+            }
+        }
+
+        // Grava o próprio marcador (overwrite quando já existir).
+        let Some(mine) = locks.inspect(file_id) else { return Ok(()) };
+        let json = serde_json::to_vec(&mine).map_err(|e| Error::Internal(e.to_string()))?;
+        let stream: clouddrive_core::ByteStream =
+            Box::pin(futures::stream::once(async move { Ok(bytes::Bytes::from(json)) }));
+        self.provider
+            .write_file(
+                if marker_id.is_some() { None } else { Some(&dir) },
+                marker_id.as_ref(),
+                &marker_name,
+                stream,
+                WriteOptions { size_hint: None, ..Default::default() },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Remove o marcador remoto — melhor esforço, chamado no flush/close.
+    async fn remove_cloud_lock(&self, file_id: &str) {
+        let Ok(dir) = self.locks_dir_id().await else { return };
+        let marker_name = format!("{file_id}.lock");
+        let mut page: Option<clouddrive_core::PageToken> = None;
+        while let Ok(list) = self.provider.list_files(&dir, page.clone()).await {
+            for e in &list.entries {
+                if e.name == marker_name {
+                    let _ = self.provider.delete(&e.id).await;
+                }
+            }
+            match list.next_page {
+                Some(t) => page = Some(t),
+                None => break,
+            }
+        }
+    }
+
     async fn read_segmented(
         &self,
         canon_path: &str,
-        id: &str,
+        entry: &clouddrive_core::FileEntry,
         offset: u64,
         len: usize,
-        file_size: u64,
     ) -> Result<Vec<u8>> {
+        let id = entry.id.as_str();
+        let version = entry.version.as_deref();
+        let modified_at = entry.modified_at;
+        let file_size = entry.size;
         let index = offset / SEGMENT_SIZE;
         let seg_start = index * SEGMENT_SIZE;
         let seg_len = (SEGMENT_SIZE).min(file_size - seg_start) as usize;
 
+        // Camada 1 — memória (quente, TTL curto).
         let data: Option<Vec<u8>> = {
             let state = self.state.lock().await;
             state.segments.get(canon_path).and_then(|seg| {
@@ -342,15 +517,54 @@ impl CloudFs {
             })
         };
 
+        // A chave do cache de disco incorpora a versão remota (ETag/md5) —
+        // quando o arquivo muda na nuvem, a chave muda e o conteúdo velho
+        // torna-se inalcançável, expirando por LRU/TTL. Sem versão, o par
+        // tamanho+modificação é o melhor proxy disponível.
+        let version_tag = version
+            .map(str::to_string)
+            .or_else(|| modified_at.map(|m| format!("{}:{}", file_size, m.timestamp())))
+            .unwrap_or_else(|| file_size.to_string());
+        let disk_key = format!("seg:{}:{}:{}", id, version_tag, index);
+
+        let data = match data {
+            Some(d) => Some(d),
+            None => {
+                // Camada 2 — disco persistente criptografado.
+                let from_disk = self
+                    .disk_cache
+                    .as_ref()
+                    .and_then(|cache| cache.get(&disk_key).ok().flatten());
+                match from_disk {
+                    Some(d) => {
+                        let mut state = self.state.lock().await;
+                        state.segments.insert(
+                            canon_path.to_string(),
+                            SegmentCacheEntry { index, data: d.clone(), fetched_at: Instant::now() },
+                        );
+                        Some(d)
+                    }
+                    None => None,
+                }
+            }
+        };
+
         let data = match data {
             Some(d) => d,
             None => {
+                // Camada 3 — rede: baixa o segmento inteiro e popula as duas camadas.
                 let fetched = self.read_remote_range(id, seg_start, seg_len).await?;
                 let mut state = self.state.lock().await;
                 state.segments.insert(
                     canon_path.to_string(),
                     SegmentCacheEntry { index, data: fetched.clone(), fetched_at: Instant::now() },
                 );
+                drop(state);
+                if let Some(cache) = &self.disk_cache {
+                    if let Err(e) = cache.put(&disk_key, &fetched) {
+                        warn!(error = %e, "falha ao gravar segmento no cache de disco");
+                    }
+                }
                 fetched
             }
         };
@@ -368,7 +582,7 @@ impl CloudFs {
 #[async_trait]
 impl FileSystemOps for CloudFs {
     #[instrument(skip(self), fields(path = %path))]
-    async fn read_dir(&self, path: &str, _caller: CallerContext) -> Result<Vec<DirEntry>> {
+    async fn read_dir(&self, path: &str, caller: CallerContext) -> Result<Vec<DirEntry>> {
         let norm = normalize_path(path);
         let c = canon(&norm);
         let dir_id = if norm == "\\" {
@@ -411,6 +625,7 @@ impl FileSystemOps for CloudFs {
         }
         // Oculta da listagem arquivos remotos substituídos por versão pendente
         // com nome diferente não é necessário — o nome é a chave natural.
+        self.record_access(clouddrive_monitor::AccessOperation::ListDirectory, &norm, caller.pid, 0, true);
         Ok(out)
     }
 
@@ -440,7 +655,7 @@ impl FileSystemOps for CloudFs {
         })
     }
 
-    async fn read(&self, path: &str, offset: u64, len: usize, _caller: CallerContext) -> Result<Vec<u8>> {
+    async fn read(&self, path: &str, offset: u64, len: usize, caller: CallerContext) -> Result<Vec<u8>> {
         let norm = normalize_path(path);
         let c = canon(&norm);
 
@@ -453,7 +668,9 @@ impl FileSystemOps for CloudFs {
                     return Ok(Vec::new());
                 }
                 let end = (start + len).min(buf.data.len());
-                return Ok(buf.data[start..end].to_vec());
+                let slice = buf.data[start..end].to_vec();
+                self.record_access(clouddrive_monitor::AccessOperation::Read, &norm, caller.pid, slice.len() as u64, true);
+                return Ok(slice);
             }
         }
 
@@ -464,10 +681,18 @@ impl FileSystemOps for CloudFs {
         if offset >= entry.size {
             return Ok(Vec::new());
         }
-        self.read_segmented(&c, &entry.id, offset, len, entry.size).await
+        let result = self.read_segmented(&c, &entry, offset, len).await;
+        self.record_access(
+            clouddrive_monitor::AccessOperation::Read,
+            &norm,
+            caller.pid,
+            result.as_ref().map(|d| d.len() as u64).unwrap_or(0),
+            result.is_ok(),
+        );
+        result
     }
 
-    async fn write(&self, path: &str, offset: u64, data: &[u8], _caller: CallerContext) -> Result<usize> {
+    async fn write(&self, path: &str, offset: u64, data: &[u8], caller: CallerContext) -> Result<usize> {
         let norm = normalize_path(path);
         let c = canon(&norm);
 
@@ -486,6 +711,22 @@ impl FileSystemOps for CloudFs {
                     WRITE_BACK_CAP / 1024 / 1024
                 )));
             }
+
+            // Bloqueio (seção 8): local é garantia dura — dois processos do
+            // dispositivo não editam o mesmo arquivo. Marcador na nuvem é
+            // melhor esforço; a escrita condicional no flush é a barreira final.
+            let mut lock_resource = None;
+            if let Some(locks) = &self.locks {
+                locks.acquire_or_err(&entry.id)?;
+                match self.enforce_cloud_lock(&entry.id).await {
+                    Ok(()) => lock_resource = Some(entry.id.clone()),
+                    Err(e) => {
+                        warn!(path = %norm, erro = %e, "marcador de lock na nuvem indisponível — escrita condicional continua protegendo");
+                        lock_resource = Some(entry.id.clone());
+                    }
+                }
+            }
+
             let content = if entry.size > 0 {
                 self.read_remote_range(&entry.id, 0, entry.size as usize).await?
             } else {
@@ -499,6 +740,8 @@ impl FileSystemOps for CloudFs {
                     data: content,
                     dirty: false,
                     existing_id: Some(entry.id),
+                    base_version: entry.version.clone(),
+                    lock_resource,
                     parent_canon: canon(&parent_of(&norm)),
                     display_name: basename(&norm),
                 },
@@ -511,6 +754,7 @@ impl FileSystemOps for CloudFs {
         };
         let written = buf.write_at(offset, data);
         debug!(path = %norm, offset, len = data.len(), "escrita em buffer write-back");
+        self.record_access(clouddrive_monitor::AccessOperation::Write, &norm, caller.pid, written as u64, true);
         Ok(written)
     }
 
@@ -537,7 +781,7 @@ impl FileSystemOps for CloudFs {
         Ok(())
     }
 
-    async fn create_file(&self, path: &str, _caller: CallerContext) -> Result<()> {
+    async fn create_file(&self, path: &str, caller: CallerContext) -> Result<()> {
         let norm = normalize_path(path);
         let name = basename(&norm);
         if !name_is_valid(&name) {
@@ -566,10 +810,13 @@ impl FileSystemOps for CloudFs {
                 data: Vec::new(),
                 dirty: true,
                 existing_id: None,
+                base_version: None,
+                lock_resource: None,
                 parent_canon: canon(&parent),
                 display_name: name,
             },
         );
+        self.record_access(clouddrive_monitor::AccessOperation::Create, &norm, caller.pid, 0, true);
         Ok(())
     }
 
@@ -594,7 +841,7 @@ impl FileSystemOps for CloudFs {
         Ok(())
     }
 
-    async fn delete_file(&self, path: &str, _caller: CallerContext) -> Result<()> {
+    async fn delete_file(&self, path: &str, caller: CallerContext) -> Result<()> {
         let norm = normalize_path(path);
         // Arquivo pendente nunca enviado: some apenas da sessão.
         {
@@ -614,10 +861,11 @@ impl FileSystemOps for CloudFs {
             state.segments.remove(&canon(&norm));
         }
         self.invalidate(&[parent_of(&norm)]).await;
+        self.record_access(clouddrive_monitor::AccessOperation::Delete, &norm, caller.pid, 0, true);
         Ok(())
     }
 
-    async fn delete_dir(&self, path: &str, _caller: CallerContext) -> Result<()> {
+    async fn delete_dir(&self, path: &str, caller: CallerContext) -> Result<()> {
         let norm = normalize_path(path);
         let entry = self.resolve(&norm).await?;
         self.provider.delete(&entry.id).await?;
@@ -626,10 +874,11 @@ impl FileSystemOps for CloudFs {
         state.dir_cache.remove(&canon(&norm));
         drop(state);
         self.invalidate(&[parent_of(&norm)]).await;
+        self.record_access(clouddrive_monitor::AccessOperation::Delete, &norm, caller.pid, 0, true);
         Ok(())
     }
 
-    async fn rename(&self, from: &str, to: &str, _caller: CallerContext) -> Result<()> {
+    async fn rename(&self, from: &str, to: &str, caller: CallerContext) -> Result<()> {
         let from_norm = normalize_path(from);
         let to_norm = normalize_path(to);
 
@@ -664,7 +913,8 @@ impl FileSystemOps for CloudFs {
         }
         // Invalida os pais E os dois caminhos completos: o Windows sonda o
         // destino antes de renomear (negativando-o) e a origem não vale mais.
-        self.invalidate(&[parent_of(&from_norm), parent_of(&to_norm), from_norm, to_norm]).await;
+        self.invalidate(&[parent_of(&from_norm), parent_of(&to_norm), from_norm.clone(), to_norm.clone()]).await;
+        self.record_access(clouddrive_monitor::AccessOperation::Rename, &from_norm, caller.pid, 0, true);
         Ok(())
     }
 
@@ -674,12 +924,14 @@ impl FileSystemOps for CloudFs {
         let norm = normalize_path(path);
         let c = canon(&norm);
 
-        let (data, existing_id, parent_canon, name) = {
+        let (data, existing_id, base_version, lock_resource, parent_canon, name) = {
             let state = self.state.lock().await;
             match state.buffers.get(&c) {
                 Some(buf) if buf.dirty => (
                     buf.data.clone(),
                     buf.existing_id.clone(),
+                    buf.base_version.clone(),
+                    buf.lock_resource.clone(),
                     buf.parent_canon.clone(),
                     buf.display_name.clone(),
                 ),
@@ -716,7 +968,14 @@ impl FileSystemOps for CloudFs {
                 existing_id.as_ref(),
                 &name,
                 stream,
-                WriteOptions { size_hint: Some(size), ..Default::default() },
+                WriteOptions {
+                    size_hint: Some(size),
+                    // Barreira final contra sobrescrita silenciosa (seção 8):
+                    // se o arquivo mudou na nuvem desde a materialização, a
+                    // API rejeita e o usuário é avisado em vez de perder dados.
+                    if_match_version: if existing_id.is_some() { base_version.clone() } else { None },
+                    ..Default::default()
+                },
             )
             .await;
 
@@ -728,6 +987,10 @@ impl FileSystemOps for CloudFs {
                 // Invalida o pai, o avô e o próprio caminho do arquivo —
                 // este último pode ter entrada no cache negativo de sondas.
                 self.invalidate(&[parent_canon, parent_of(&norm), norm.clone()]).await;
+                if let (Some(locks), Some(resource)) = (&self.locks, &lock_resource) {
+                    let _ = locks.release(resource);
+                    self.remove_cloud_lock(resource).await;
+                }
                 Ok(())
             }
             Err(e) => {

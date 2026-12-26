@@ -5,6 +5,7 @@
 //! compatibilidade de leitura.
 
 use clouddrive_core::{Account, DriveConfig, FileEntry, FileId, PageToken, ProviderKind, Quota};
+use clouddrive_transfer::{TransferHistoryEntry, TransferTask};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -48,6 +49,26 @@ pub enum Request {
     },
     /// Cota de armazenamento da conta, consultada ao provedor em tempo real.
     GetAccountQuota { account_id: Uuid },
+    /// Enfileira cópia de um arquivo entre nuvens (seção 5). O daemon resolve
+    /// nome/tamanho na origem e escolhe a estratégia: server-side quando mesma
+    /// conta+provedor, streaming pelo dispositivo caso contrário.
+    CopyRemoteFile {
+        source_account: Uuid,
+        source_file: FileId,
+        dest_account: Uuid,
+        dest_folder: FileId,
+    },
+    /// Fila de transferências ativas (pendentes + em execução).
+    ListTransfers,
+    /// Cancelamento cooperativo: interrompe no próximo chunk.
+    CancelTransfer { id: Uuid },
+    /// Histórico imutável das últimas transferências concluídas.
+    ListTransferHistory { limit: u32 },
+    /// Eventos recentes de acesso a arquivos nas unidades montadas (seção 9).
+    ListAccessEvents { limit: u32 },
+    /// Limites globais de banda em bytes/s (0 = sem limite) — aplicados já
+    /// às transferências em andamento, não só às futuras.
+    SetTransferLimits { download_bps: u64, upload_bps: u64 },
     /// Assina eventos em tempo real (progresso, acessos, erros).
     SubscribeEvents,
     Shutdown,
@@ -71,6 +92,14 @@ pub enum Response {
     AuthUrl { provider: ProviderKind, url: String },
     RemoteFiles { entries: Vec<FileEntry>, next_page: Option<PageToken> },
     QuotaInfo { quota: Quota },
+    /// Fila ativa de transferências (resposta a ListTransfers).
+    Transfers { items: Vec<TransferTask> },
+    /// Histórico de transferências concluídas (resposta a ListTransferHistory).
+    TransferHistory { items: Vec<TransferHistoryEntry> },
+    /// Eventos de acesso ordenados do mais recente ao mais antigo.
+    AccessEvents { items: Vec<clouddrive_monitor::AccessEvent> },
+    /// Id da transferência enfileirada (resposta a CopyRemoteFile).
+    TransferEnqueued { id: Uuid },
     Ok,
     /// Erro de execução de um pedido válido — transporte funcionou.
     Error { message: String },

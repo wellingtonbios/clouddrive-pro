@@ -316,6 +316,73 @@ pub async fn set_drive_automount(id: String, enabled: bool) -> Result<(), String
     }
 }
 
+/// Enfileira cópia de um arquivo entre duas contas de nuvem.
+#[tauri::command]
+pub async fn copy_remote_file(
+    source_account: String,
+    source_file: String,
+    dest_account: String,
+    dest_folder: String,
+) -> Result<String, String> {
+    let src = uuid::Uuid::parse_str(&source_account).map_err(|_| "conta de origem inválida".to_string())?;
+    let dst = uuid::Uuid::parse_str(&dest_account).map_err(|_| "conta de destino inválida".to_string())?;
+    match call_daemon(&Request::CopyRemoteFile {
+        source_account: src,
+        source_file,
+        dest_account: dst,
+        dest_folder,
+    })
+    .await?
+    {
+        Response::TransferEnqueued { id } => Ok(id.to_string()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+#[tauri::command]
+pub async fn list_transfers() -> Result<serde_json::Value, String> {
+    match call_daemon(&Request::ListTransfers).await? {
+        Response::Transfers { items } => serde_json::to_value(items).map_err(|e| e.to_string()),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_transfer(id: String) -> Result<(), String> {
+    let uuid = uuid::Uuid::parse_str(&id).map_err(|_| "identificador inválido".to_string())?;
+    match call_daemon(&Request::CancelTransfer { id: uuid }).await? {
+        Response::Ok => Ok(()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+#[tauri::command]
+pub async fn list_access_events() -> Result<serde_json::Value, String> {
+    match call_daemon(&Request::ListAccessEvents { limit: 100 }).await? {
+        Response::AccessEvents { items } => serde_json::to_value(items).map_err(|e| e.to_string()),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+#[tauri::command]
+pub async fn list_transfer_history() -> Result<serde_json::Value, String> {
+    match call_daemon(&Request::ListTransferHistory { limit: 30 }).await? {
+        Response::TransferHistory { items } => serde_json::to_value(items).map_err(|e| e.to_string()),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+#[tauri::command]
+pub async fn set_transfer_limits(download_bps: u64, upload_bps: u64) -> Result<(), String> {
+    match call_daemon(&Request::SetTransferLimits { download_bps, upload_bps }).await? {
+        Response::Ok => Ok(()),
+        Response::Error { message } => Err(message),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
 /// Lista uma pasta remota de uma conta — navegação real na nuvem.
 #[tauri::command]
 pub async fn list_remote_files(account_id: String, parent: Option<String>) -> Result<serde_json::Value, String> {

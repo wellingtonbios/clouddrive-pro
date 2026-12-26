@@ -38,6 +38,12 @@ fn main() {
             commands::delete_drive,
             commands::create_drive,
             commands::set_drive_automount,
+            commands::copy_remote_file,
+            commands::list_transfers,
+            commands::cancel_transfer,
+            commands::list_transfer_history,
+            commands::set_transfer_limits,
+            commands::list_access_events,
         ])
         .run(tauri::generate_context!())
         .expect("falha fatal ao executar o aplicativo desktop");

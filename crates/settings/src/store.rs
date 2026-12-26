@@ -268,6 +268,109 @@ impl SettingsStore {
             })
             .collect()
     }
+
+    // ---------- Fila persistente de transferências (seção 5) ----------
+    //
+    // O `payload` JSON é a fonte da verdade do TransferTask; as colunas
+    // espelham estado/progresso apenas para consultas e ordenação.
+
+    /// Insere ou atualiza uma tarefa na fila — upsert completo porque o
+    /// progresso e o estado mudam em passos pequenos durante a execução.
+    pub async fn upsert_transfer(&self, task: &clouddrive_transfer::TransferTask) -> Result<()> {
+        let payload = serde_json::to_string(task).map_err(|e| Error::Database(e.to_string()))?;
+        sqlx::query(
+            "INSERT INTO transfer_queue (id, kind, payload, state, progress, total_bytes, resume_state, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               payload = excluded.payload, state = excluded.state, progress = excluded.progress,
+               resume_state = excluded.resume_state, updated_at = excluded.updated_at",
+        )
+        .bind(task.id.to_string())
+        .bind(enum_to_str(&task.kind))
+        .bind(payload)
+        .bind(enum_to_str(&task.state))
+        .bind(task.transferred_bytes as i64)
+        .bind(task.total_bytes as i64)
+        .bind(task.resume_state.as_ref().map(|v| v.to_string()))
+        .bind(now_rfc3339())
+        .bind(now_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Tarefas da fila em ordem de criação — inclui concluídas até a limpeza.
+    pub async fn list_transfers(&self) -> Result<Vec<clouddrive_transfer::TransferTask>> {
+        let rows = sqlx::query("SELECT payload FROM transfer_queue ORDER BY created_at")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| Error::Database(e.to_string()))?;
+        rows.iter()
+            .map(|row| {
+                let payload: String = row.get("payload");
+                serde_json::from_str(&payload).map_err(|e| Error::Database(format!("payload de transferência inválido: {e}")))
+            })
+            .collect()
+    }
+
+    pub async fn delete_transfer(&self, id: Uuid) -> Result<()> {
+        sqlx::query("DELETE FROM transfer_queue WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(|e| Error::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Registra o desfecho de uma transferência no histórico imutável.
+    pub async fn record_transfer_history(&self, entry: &clouddrive_transfer::TransferHistoryEntry) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO transfer_history (id, drive_id, direction, source, destination, size_bytes, status, error, started_at, finished_at)
+             VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(entry.id.to_string())
+        .bind(enum_to_str(&entry.kind))
+        .bind(&entry.source_display)
+        .bind(&entry.destination_display)
+        .bind(entry.size_bytes as i64)
+        .bind(enum_to_str(&entry.status))
+        .bind(&entry.error)
+        .bind(entry.started_at.to_rfc3339())
+        .bind(entry.finished_at.to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Histórico mais recente primeiro — a UI mostra as últimas operações.
+    pub async fn list_transfer_history(&self, limit: u32) -> Result<Vec<clouddrive_transfer::TransferHistoryEntry>> {
+        let rows = sqlx::query("SELECT * FROM transfer_history ORDER BY started_at DESC LIMIT ?")
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| Error::Database(e.to_string()))?;
+        rows.iter()
+            .map(|row| {
+                Ok(clouddrive_transfer::TransferHistoryEntry {
+                    id: Uuid::parse_str(row.get::<String, _>("id").as_str()).map_err(|e| Error::Database(e.to_string()))?,
+                    kind: enum_from_str(row.get::<String, _>("direction").as_str())?,
+                    source_display: row.get("source"),
+                    destination_display: row.get("destination"),
+                    size_bytes: row.get::<i64, _>("size_bytes") as u64,
+                    status: enum_from_str(row.get::<String, _>("status").as_str())?,
+                    error: row.get("error"),
+                    started_at: parse_time(row.get::<String, _>("started_at").as_str())?,
+                    finished_at: row
+                        .get::<Option<String>, _>("finished_at")
+                        .map(|s| parse_time(&s))
+                        .transpose()?
+                        .unwrap_or_else(Utc::now),
+                })
+            })
+            .collect()
+    }
 }
 
 fn row_to_account(row: &sqlx::sqlite::SqliteRow) -> Result<Account> {

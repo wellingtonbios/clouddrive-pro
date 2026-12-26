@@ -52,6 +52,22 @@ use winfsp::host::{DebugMode, FileSystemHost, FileSystemParams, FineGuard, Volum
 use winfsp::{FspError, Result as FspResult};
 
 use crate::ops::{CallerContext, DirEntry, FileSystemOps, FsStat};
+
+/// PID do processo originário da operação corrente, conforme exposto pelo
+/// WinFsp (válido em Create/Open/Rename — retorna 0 nas demais). O TLS do
+/// contexto de operação é mantido pelo executor async do winfsp-rs durante
+/// o poll, então a chamada é segura dentro do corpo das operações.
+#[cfg(windows)]
+fn capture_originator_pid() -> u32 {
+    // Segurança: função pura de leitura do TLS do WinFsp, sem efeitos
+    // colaterais — documentada como válida durante o processamento da requisição.
+    unsafe { winfsp_sys::FspFileSystemOperationProcessIdF() }
+}
+
+#[cfg(not(windows))]
+fn capture_originator_pid() -> u32 {
+    0
+}
 use crate::{BackendAvailability, BackendKind, MountBackend, MountHandle, MountOptions};
 
 const FILE_ATTRIBUTE_DIRECTORY_U32: u32 = 0x10;
@@ -143,6 +159,9 @@ pub struct CloudHandle {
     /// Caminho mutável: rename atualiza o handle aberto para operações
     /// subsequentes atingirem o novo nome (dança salvar-como do Office).
     path: parking_lot::RwLock<String>,
+    /// PID do processo que abriu/criou — atribui leituras e escritas
+    /// subsequentes ao aplicativo real (WinFsp só informa PID em create/open).
+    pid: u32,
     is_dir: bool,
     /// Listagem materializada do diretório (nome UTF-16, FileInfo) na ordem
     /// em que deve ser servida; `.` e `..` ocupam as duas primeiras posições.
@@ -233,7 +252,7 @@ impl FileSystemContext for CloudFsContext {
         _reparse_point_resolver: impl FnOnce(&U16CStr) -> Option<FileSecurity>,
     ) -> FspResult<FileSecurity> {
         let path = u16cstr_to_string(file_name);
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
         let stat = self.run(async { self.ops.stat(&path, caller).await })?;
 
         let attributes = if stat.is_dir {
@@ -268,7 +287,7 @@ impl FileSystemContext for CloudFsContext {
         file_info: &mut OpenFileInfo,
     ) -> FspResult<Self::FileContext> {
         let path = u16cstr_to_string(file_name);
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
         let stat = self.run(async { self.ops.stat(&path, caller).await })?;
 
         *file_info.as_mut() = stat_to_file_info(&stat, self.read_only);
@@ -276,6 +295,7 @@ impl FileSystemContext for CloudFsContext {
         debug!(path = %path, "open");
         Ok(CloudHandle {
             path: parking_lot::RwLock::new(crate::cloudfs::normalize_path(&path)),
+            pid: caller.pid,
             is_dir: stat.is_dir,
             dir_entries: Mutex::new(None),
             modified: AtomicBool::new(false),
@@ -297,7 +317,7 @@ impl FileSystemContext for CloudFsContext {
         self.write_guard()?;
         let path = crate::cloudfs::normalize_path(&u16cstr_to_string(file_name));
         let is_dir = (create_options & FILE_DIRECTORY_FILE) != 0;
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
 
         if is_dir {
             self.run(async { self.ops.create_dir(&path, caller).await })?;
@@ -311,6 +331,7 @@ impl FileSystemContext for CloudFsContext {
         debug!(path = %path, is_dir, "create");
         Ok(CloudHandle {
             path: parking_lot::RwLock::new(path),
+            pid: caller.pid,
             is_dir,
             dir_entries: Mutex::new(None),
             modified: AtomicBool::new(true),
@@ -324,7 +345,7 @@ impl FileSystemContext for CloudFsContext {
     /// no callback `flush`; aqui é só a rede de segurança para aplicações
     /// que fecham sem flush explícito (muitas fazem isso).
     fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, flags: u32) {
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
         let ops = self.ops.clone();
 
         if FspCleanupFlags::FspCleanupDelete.is_flagged(flags) {
@@ -361,7 +382,8 @@ impl FileSystemContext for CloudFsContext {
         buffer: &mut [u8],
         offset: u64,
     ) -> FspResult<u32> {
-        let caller = CallerContext::default();
+        let direct = capture_originator_pid();
+        let caller = CallerContext { pid: if direct != 0 { direct } else { context.pid } };
         let path = context.path.read().clone();
         let len = buffer.len();
         let ops = self.ops.clone();
@@ -384,7 +406,8 @@ impl FileSystemContext for CloudFsContext {
         file_info: &mut FileInfo,
     ) -> FspResult<u32> {
         self.write_guard()?;
-        let caller = CallerContext::default();
+        let direct = capture_originator_pid();
+        let caller = CallerContext { pid: if direct != 0 { direct } else { context.pid } };
         let path = context.path.read().clone();
 
         // write_to_eof: anexar — resolve o tamanho atual da verdade da sessão.
@@ -412,7 +435,7 @@ impl FileSystemContext for CloudFsContext {
         if handle.is_dir {
             return Ok(());
         }
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
         let path = handle.path.read().clone();
         self.run(async move { self.ops.flush(&path, caller).await })?;
         let path = handle.path.read().clone();
@@ -427,7 +450,7 @@ impl FileSystemContext for CloudFsContext {
         context: &Self::FileContext,
         file_info: &mut FileInfo,
     ) -> FspResult<()> {
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
         let path = context.path.read().clone();
         let stat = self.run(async move { self.ops.stat(&path, caller).await })?;
         *file_info = stat_to_file_info(&stat, self.read_only);
@@ -448,7 +471,7 @@ impl FileSystemContext for CloudFsContext {
         // consistente. Aceitar silenciosamente preserva a compatibilidade —
         // copiadores e o próprio Explorer gravam tempos rotineiramente e
         // falhariam em massa se recusássemos. O mtime real é o do upload.
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
         let path = _context.path.read().clone();
         let stat = self.run(async move { self.ops.stat(&path, caller).await })?;
         *file_info = stat_to_file_info(&stat, self.read_only);
@@ -467,7 +490,7 @@ impl FileSystemContext for CloudFsContext {
         if set_allocation_size {
             return Ok(());
         }
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
         let path = context.path.read().clone();
         self.run(async move { self.ops.truncate(&path, new_size, caller).await })?;
         context.modified.store(true, Ordering::SeqCst);
@@ -487,7 +510,8 @@ impl FileSystemContext for CloudFsContext {
         file_info: &mut FileInfo,
     ) -> FspResult<()> {
         self.write_guard()?;
-        let caller = CallerContext::default();
+        let direct = capture_originator_pid();
+        let caller = CallerContext { pid: if direct != 0 { direct } else { context.pid } };
         let path = context.path.read().clone();
         self.run(async move { self.ops.truncate(&path, 0, caller).await })?;
         context.modified.store(true, Ordering::SeqCst);
@@ -506,7 +530,7 @@ impl FileSystemContext for CloudFsContext {
         replace_if_exists: bool,
     ) -> FspResult<()> {
         self.write_guard()?;
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
         let from = context.path.read().clone();
         let to = crate::cloudfs::normalize_path(&u16cstr_to_string(new_file_name));
 
@@ -549,7 +573,8 @@ impl FileSystemContext for CloudFsContext {
             return Ok(());
         }
         self.write_guard()?;
-        let caller = CallerContext::default();
+        let direct = capture_originator_pid();
+        let caller = CallerContext { pid: if direct != 0 { direct } else { context.pid } };
         let path = context.path.read().clone();
         // Verificação prévia: pasta não-vazia deve recusar aqui (o Explorer
         // depende do erro neste ponto para abortar antes do cleanup).
@@ -573,7 +598,7 @@ impl FileSystemContext for CloudFsContext {
         {
             let mut entries_guard = context.dir_entries.lock();
             if entries_guard.is_none() {
-                let caller = CallerContext::default();
+                let caller = CallerContext { pid: capture_originator_pid() };
                 let path = context.path.read().clone();
                 let stat_path = path.clone();
                 let remote = self.run(async move { self.ops.read_dir(&path, caller).await })?;
@@ -656,7 +681,7 @@ impl FileSystemContext for CloudFsContext {
             context.path.read().trim_end_matches('\\'),
             child_name
         );
-        let caller = CallerContext::default();
+        let caller = CallerContext { pid: capture_originator_pid() };
         let stat = self.run(async { self.ops.stat(&full, caller).await })?;
         out_dir_info.reset();
         *out_dir_info.file_info_mut() = stat_to_file_info(&stat, self.read_only);

@@ -65,6 +65,41 @@ export interface Quota {
   used_bytes: number | null;
 }
 
+
+export interface AccessEvent {
+  at: string;
+  drive_id: string;
+  path: string;
+  pid: number;
+  process_name: string | null;
+  operation: "read" | "write" | "create" | "delete" | "rename" | "open" | "close" | "list_directory";
+  bytes: number;
+  success: boolean;
+}
+
+export interface TransferTask {
+  id: string;
+  kind: "upload" | "download" | "copy" | "move";
+  source: { account_id: string | null; locator: string; display_path: string };
+  destination: { account_id: string | null; locator: string; display_path: string };
+  total_bytes: number;
+  transferred_bytes: number;
+  state: "pending" | "running" | "paused" | "completed" | "failed" | "cancelled";
+  error: string | null;
+}
+
+export interface TransferHistoryEntry {
+  id: string;
+  kind: string;
+  source_display: string;
+  destination_display: string;
+  size_bytes: number;
+  status: string;
+  error: string | null;
+  started_at: string;
+  finished_at: string;
+}
+
 // Eventos do daemon reemitidos pelo shell (campo `kind` em snake_case).
 // Campos opcionais conforme a variante — o frontend só lê o que lhe interessa.
 export interface DaemonEventPayload {
@@ -73,6 +108,10 @@ export interface DaemonEventPayload {
   provider?: string;
   message?: string;
   id?: string;
+  transferred?: number;
+  total?: number;
+  success?: boolean;
+  error?: string | null;
 }
 
 export const api = {
@@ -95,4 +134,12 @@ export const api = {
   deleteDrive: (id: string) => invoke<void>("delete_drive", { id }),
   createDrive: (accountId: string, letter: string) => invoke<string>("create_drive", { accountId, letter }),
   setDriveAutomount: (id: string, enabled: boolean) => invoke<void>("set_drive_automount", { id, enabled }),
+  copyRemoteFile: (sourceAccount: string, sourceFile: string, destAccount: string, destFolder: string) =>
+    invoke<string>("copy_remote_file", { sourceAccount, sourceFile, destAccount, destFolder }),
+  listTransfers: () => invoke<TransferTask[]>("list_transfers"),
+  cancelTransfer: (id: string) => invoke<void>("cancel_transfer", { id }),
+  listTransferHistory: () => invoke<TransferHistoryEntry[]>("list_transfer_history"),
+  setTransferLimits: (downloadBps: number, uploadBps: number) =>
+    invoke<void>("set_transfer_limits", { downloadBps, uploadBps }),
+  listAccessEvents: () => invoke<AccessEvent[]>("list_access_events"),
 };

@@ -541,16 +541,24 @@ dependencies = [
 name = "clouddrive-daemon"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "clouddrive-auth",
+ "clouddrive-cache",
  "clouddrive-core",
  "clouddrive-ipc",
+ "clouddrive-locking",
+ "clouddrive-monitor",
  "clouddrive-mount",
  "clouddrive-provider-gdrive",
  "clouddrive-provider-onedrive",
  "clouddrive-settings",
+ "clouddrive-transfer",
  "futures",
+ "hostname",
+ "keyring",
  "parking_lot",
  "rand 0.9.5",
  "reqwest 0.12.28",
@@ -591,6 +599,8 @@ dependencies = [
  "bytes",
  "chrono",
  "clouddrive-core",
+ "clouddrive-monitor",
+ "clouddrive-transfer",
  "serde",
  "serde_json",
  "tempfile",
@@ -631,10 +641,14 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "clouddrive-cache",
  "clouddrive-core",
+ "clouddrive-locking",
+ "clouddrive-monitor",
  "futures",
  "parking_lot",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
@@ -643,6 +657,7 @@ dependencies = [
  "widestring",
  "windows 0.61.3",
  "winfsp",
+ "winfsp-sys",
 ]
 
 [[package]]
@@ -691,6 +706,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clouddrive-core",
+ "clouddrive-transfer",
  "directories",
  "serde",
  "serde_json",
@@ -706,12 +722,17 @@ dependencies = [
 name = "clouddrive-transfer"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "bytes",
+ "chrono",
+ "clouddrive-core",
+ "futures",
  "parking_lot",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -1870,6 +1891,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc627f471c528ff0c4a49e1d5e60450c8f6461dd6d10ba9dcd3a61d3dff7728d"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hostname"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617aaa3557aef3810a6369d0a99fac8a080891b68bd9f9812a1eeda0c0730cbd"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-link 0.2.1",
 ]
 
 [[package]]

@@ -14,6 +14,111 @@ use uuid::Uuid;
 use crate::accounts;
 use crate::server::DaemonState;
 
+
+/// Orçamento padrão do cache de disco: 2 GiB, validade de 7 dias.
+/// Tornar configurável via Settings é trabalho da tela de Cache.
+const CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+/// Cache de disco compartilhado, inicializado sob demanda. A chave AES-256
+/// é gerada uma única vez e guardada no cofre do sistema operacional —
+/// sem cofre, o cache de disco é desligado (degradação explícita, nunca
+/// escrita em claro silenciosa).
+async fn shared_cache(state: &Arc<DaemonState>) -> Option<Arc<clouddrive_cache::DiskCache>> {
+    {
+        let guard = state.disk_cache.lock().await;
+        if let Some(cache) = guard.as_ref() {
+            return Some(cache.clone());
+        }
+    }
+
+    let cache = build_cache().await;
+    if let Some(cache) = &cache {
+        state.disk_cache.lock().await.replace(cache.clone());
+    }
+    cache
+}
+
+async fn build_cache() -> Option<Arc<clouddrive_cache::DiskCache>> {
+    use base64::Engine;
+    let key_b64 = tokio::task::spawn_blocking(|| {
+        let entry = keyring::Entry::new(clouddrive_auth::KEYRING_SERVICE, "cache-key").ok()?;
+        match entry.get_password() {
+            Ok(existing) => Some(existing),
+            Err(_) => {
+                let key = clouddrive_cache::CacheCipher::generate_key();
+                let encoded = base64::engine::general_purpose::STANDARD.encode(key);
+                entry.set_password(&encoded).ok()?;
+                Some(encoded)
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let Some(key_b64) = key_b64 else {
+        warn!("cofre do SO indisponível — cache de disco criptografado desligado");
+        return None;
+    };
+    let key_bytes = base64::engine::general_purpose::STANDARD.decode(key_b64).ok()?;
+    let Ok(key_arr) = <[u8; 32]>::try_from(key_bytes.as_slice()) else {
+        warn!("chave de cache no cofre com tamanho inválido — cache desligado");
+        return None;
+    };
+
+    let dir = clouddrive_settings::paths::data_dir().ok()?.join("cache");
+    match clouddrive_cache::DiskCache::open(
+        dir,
+        CACHE_MAX_BYTES,
+        CACHE_TTL,
+        Some(clouddrive_cache::CacheCipher::new(key_arr)),
+    ) {
+        Ok(cache) => {
+            info!(bytes = cache.total_bytes(), entradas = cache.len(), "cache de disco aberto");
+            Some(Arc::new(cache))
+        }
+        Err(e) => {
+            warn!(erro = %e, "falha ao abrir cache de disco — seguindo sem ele");
+            None
+        }
+    }
+}
+
+
+/// Gerenciador de bloqueios com identidade estável do dispositivo — o id é
+/// gerado uma única vez e persistido; o nome amigável é o hostname, que é
+/// o que o usuário verá na mensagem de conflito ("em edição no dispositivo X").
+async fn shared_locks(state: &Arc<DaemonState>) -> Arc<clouddrive_locking::LockManager> {
+    {
+        let guard = state.locks.lock().await;
+        if let Some(locks) = guard.as_ref() {
+            return locks.clone();
+        }
+    }
+
+    let device_id: Uuid = state
+        .store
+        .get_setting("device.id", Uuid::nil())
+        .await
+        .unwrap_or_default();
+    let device_id = if device_id.is_nil() {
+        let fresh = Uuid::new_v4();
+        let _ = state.store.set_setting("device.id", &fresh).await;
+        fresh
+    } else {
+        device_id
+    };
+    let hostname = hostname::get()
+        .ok()
+        .and_then(|h| h.into_string().ok())
+        .unwrap_or_else(|| "este computador".into());
+
+    let locks = Arc::new(clouddrive_locking::LockManager::new(device_id, hostname));
+    state.locks.lock().await.replace(locks.clone());
+    locks
+}
+
 /// Monta a unidade descrita pelo `DriveConfig` persistido.
 /// Erro se já estiver montada — montagem dupla da mesma letra corromperia
 /// o mapeamento de handles.
@@ -33,7 +138,12 @@ pub async fn mount_drive(state: &Arc<DaemonState>, drive_id: Uuid) -> Result<Str
         .ok_or_else(|| Error::NotFound("unidade não configurada".into()))?;
 
     let provider = accounts::provider_for(state, drive.account_id).await?;
-    let fs = CloudFs::new(provider);
+    let log = state.access_log.clone();
+    let locks = shared_locks(state).await;
+    let fs = match shared_cache(state).await {
+        Some(cache) => CloudFs::new(provider).with_disk_cache(cache).with_access_log(drive_id, log).with_locks(locks),
+        None => CloudFs::new(provider).with_access_log(drive_id, log).with_locks(locks),
+    };
     let backend = WinfspBackend::new(tokio::runtime::Handle::current())?;
 
     let availability = backend.availability();

@@ -37,6 +37,19 @@ pub struct DaemonState {
     pub mounts: Mutex<HashMap<Uuid, Box<dyn clouddrive_mount::MountHandle>>>,
     /// Serializa mount/unmount por unidade — corridas duplicariam handles.
     pub mount_lock: Mutex<()>,
+    /// Motor de transferências: fila persistente, concorrência e banda.
+    pub transfers: crate::transfers::TransferControl,
+    /// Cache de disco criptografado compartilhado entre montagens —
+    /// inicializado na primeira montagem (a chave vive no cofre do SO).
+    pub disk_cache: Mutex<Option<Arc<clouddrive_cache::DiskCache>>>,
+    /// Log circular de acessos por processo (seção 9) — alimenta a tela
+    /// de monitoramento. Compartilhado por todas as montagens; o drive_id
+    /// dentro de cada evento distingue a unidade.
+    pub access_log: Arc<clouddrive_monitor::AccessLog>,
+    /// Gerenciador de bloqueios compartilhado — inicializado na primeira
+    /// montagem com a identidade estável do dispositivo (persistida em
+    /// settings) porque o construtor é síncrono.
+    pub locks: Mutex<Option<Arc<clouddrive_locking::LockManager>>>,
 }
 
 impl DaemonState {
@@ -63,6 +76,10 @@ impl DaemonState {
             sessions: Mutex::new(HashMap::new()),
             mounts: Mutex::new(HashMap::new()),
             mount_lock: Mutex::new(()),
+            transfers: crate::transfers::TransferControl::new(),
+            disk_cache: Mutex::new(None),
+            access_log: Arc::new(clouddrive_monitor::AccessLog::new(2048)),
+            locks: Mutex::new(None),
         }
     }
 
@@ -98,6 +115,13 @@ pub async fn run(state: Arc<DaemonState>, mut shutdown: watch::Receiver<bool>) -
         let state = Arc::clone(&state);
         let shutdown_rx = shutdown.clone();
         tokio::spawn(async move { crate::mounts::automount(state, shutdown_rx).await });
+    }
+
+    // Motor de transferências: retoma a fila persistida e agenda execuções.
+    {
+        let state = Arc::clone(&state);
+        let shutdown_rx = shutdown.clone();
+        tokio::spawn(async move { crate::transfers::worker(state, shutdown_rx).await });
     }
 
     loop {
@@ -273,6 +297,30 @@ async fn dispatch(request: Request, state: &Arc<DaemonState>) -> Response {
             Request::GetAccountQuota { account_id } => {
                 let provider = crate::accounts::provider_for(state, account_id).await?;
                 Ok(Response::QuotaInfo { quota: provider.get_quota().await? })
+            }
+            Request::CopyRemoteFile { source_account, source_file, dest_account, dest_folder } => {
+                let id = crate::transfers::enqueue_copy(state, source_account, source_file, dest_account, dest_folder).await?;
+                Ok(Response::TransferEnqueued { id })
+            }
+            Request::ListTransfers => {
+                let items = state.store.list_transfers().await?;
+                Ok(Response::Transfers { items })
+            }
+            Request::CancelTransfer { id } => {
+                crate::transfers::cancel(state, id).await?;
+                Ok(Response::Ok)
+            }
+            Request::ListTransferHistory { limit } => {
+                let items = state.store.list_transfer_history(limit).await?;
+                Ok(Response::TransferHistory { items })
+            }
+            Request::ListAccessEvents { limit } => {
+                let items = state.access_log.recent(limit as usize);
+                Ok(Response::AccessEvents { items })
+            }
+            Request::SetTransferLimits { download_bps, upload_bps } => {
+                crate::transfers::set_limits(state, download_bps, upload_bps).await?;
+                Ok(Response::Ok)
             }
             Request::SubscribeEvents => Ok(Response::Ok), // tratado no laço da conexão
             Request::Shutdown => {

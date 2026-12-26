@@ -107,6 +107,21 @@ pub fn choose_copy_strategy(same_provider: bool, same_account: bool) -> CopyStra
     }
 }
 
+/// Registro imutável de uma transferência concluída (tabela `transfer_history`)
+/// — a fila é efêmera, o histórico é a memória do produto (seção 5).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferHistoryEntry {
+    pub id: Uuid,
+    pub kind: TransferKind,
+    pub source_display: String,
+    pub destination_display: String,
+    pub size_bytes: u64,
+    pub status: TransferState,
+    pub error: Option<String>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub finished_at: chrono::DateTime<chrono::Utc>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

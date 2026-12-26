@@ -7,6 +7,8 @@ import OverviewPage from "./pages/Overview";
 import DrivesPage from "./pages/Drives";
 import AccountsPage from "./pages/Accounts";
 import SettingsPage from "./pages/Settings";
+import TransfersPage from "./pages/Transfers";
+import MonitoringPage from "./pages/Monitoring";
 import SecurityPage from "./pages/Security";
 import PlaceholderPage from "./pages/Placeholder";
 
@@ -94,9 +96,9 @@ export default function App() {
         {page === "accounts" && <AccountsPage />}
         {page === "security" && <SecurityPage />}
         {page === "settings" && <SettingsPage />}
-        {page === "transfers" && <PlaceholderPage titleKey="transfers.title" hintKey="transfers.hint" />}
+        {page === "transfers" && <TransfersPage />}
         {page === "cache" && <PlaceholderPage titleKey="cachePage.title" hintKey="cachePage.hint" />}
-        {page === "monitoring" && <PlaceholderPage titleKey="monitoring.title" hintKey="monitoring.hint" />}
+        {page === "monitoring" && <MonitoringPage />}
         {page === "devices" && <PlaceholderPage titleKey="devices.title" hintKey="devices.hint" />}
         {page === "sharing" && <PlaceholderPage titleKey="sharing.title" hintKey="sharing.hint" />}
       </main>
