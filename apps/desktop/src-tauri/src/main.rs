@@ -11,12 +11,21 @@ mod commands;
 use clouddrive_ipc::protocol::{Request, Response};
 use std::time::Duration;
 use tauri::Emitter;
+use tauri::Manager;
 
 fn main() {
     tracing_subscriber_init();
     tauri::Builder::default()
         .setup(|app| {
             spawn_event_forwarder(app.handle().clone());
+            setup_tray(app)?;
+            // Iniciado pelo Windows (login): começa escondido na bandeja —
+            // montar as unidades é trabalho do daemon, a janela é só painel.
+            if std::env::args().any(|a| a == "--minimized") {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -43,8 +52,21 @@ fn main() {
             commands::cancel_transfer,
             commands::list_transfer_history,
             commands::set_transfer_limits,
-            commands::list_access_events,
+            commands::get_lan_share,
+        commands::set_lan_share,
+        commands::list_access_events,
+            commands::get_autostart,
+            commands::set_autostart,
         ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Fechar a janela não encerra o produto: as unidades montadas
+                // são do daemon e a UI continua na bandeja. Sair de verdade
+                // é escolha explícita no menu da bandeja.
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .run(tauri::generate_context!())
         .expect("falha fatal ao executar o aplicativo desktop");
 }
@@ -89,4 +111,53 @@ async fn forward_events_once(handle: &tauri::AppHandle) -> Result<(), String> {
             Err(e) => return Err(e.to_string()),
         }
     }
+}
+
+
+/// Bandeja do sistema: presença permanente do produto. Clique esquerdo abre
+/// a janela; o menu expõe ações honestas — encerrar o daemon desmonta as
+/// unidades, então é uma operação separada e explícita.
+fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let open = MenuItemBuilder::with_id("open", "Abrir CloudDrive Pro").build(app)?;
+    let stop_daemon = MenuItemBuilder::with_id("stop-daemon", "Encerrar serviço (desmonta unidades)").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Sair").build(app)?;
+    let menu = MenuBuilder::new(app).items(&[&open, &stop_daemon, &quit]).build()?;
+
+    TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("CloudDrive Pro")
+        .icon(app.default_window_icon().expect("ícone da janela ausente").clone())
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            "stop-daemon" => {
+                tauri::async_runtime::spawn(async {
+                    if let Ok(token) = commands::read_ipc_token() {
+                        if let Ok(mut conn) = clouddrive_ipc::connect(&token).await {
+                            let _ = conn.call(&Request::Shutdown).await;
+                        }
+                    }
+                });
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                let app = tray.app_handle();
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+        })
+        .build(app)?;
+    Ok(())
 }

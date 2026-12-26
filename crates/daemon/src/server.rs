@@ -50,6 +50,9 @@ pub struct DaemonState {
     /// montagem com a identidade estável do dispositivo (persistida em
     /// settings) porque o construtor é síncrono.
     pub locks: Mutex<Option<Arc<clouddrive_locking::LockManager>>>,
+    /// Canal de parada do compartilhamento LAN quando em execução —
+    /// presença do sender indica servidor ativo.
+    pub share_stop: Mutex<Option<watch::Sender<bool>>>,
 }
 
 impl DaemonState {
@@ -80,6 +83,7 @@ impl DaemonState {
             disk_cache: Mutex::new(None),
             access_log: Arc::new(clouddrive_monitor::AccessLog::new(2048)),
             locks: Mutex::new(None),
+            share_stop: Mutex::new(None),
         }
     }
 
@@ -122,6 +126,13 @@ pub async fn run(state: Arc<DaemonState>, mut shutdown: watch::Receiver<bool>) -
         let state = Arc::clone(&state);
         let shutdown_rx = shutdown.clone();
         tokio::spawn(async move { crate::transfers::worker(state, shutdown_rx).await });
+    }
+
+    // Compartilhamento LAN: somente sobe se habilitado nas configurações.
+    {
+        let state = Arc::clone(&state);
+        let shutdown_rx = shutdown.clone();
+        tokio::spawn(async move { crate::lanshare::spawn_if_enabled(state, shutdown_rx).await });
     }
 
     loop {
@@ -317,6 +328,22 @@ async fn dispatch(request: Request, state: &Arc<DaemonState>) -> Response {
             Request::ListAccessEvents { limit } => {
                 let items = state.access_log.recent(limit as usize);
                 Ok(Response::AccessEvents { items })
+            }
+            Request::GetLanShare => {
+                let config = crate::lanshare::load_config(state).await;
+                Ok(Response::LanShare { enabled: config.enabled, port: config.port, token: config.token })
+            }
+            Request::SetLanShare { enabled } => {
+                state.store.set_setting("share.enabled", &enabled).await?;
+                if enabled {
+                    let st = state.clone();
+                    let rx = state.shutdown_tx.subscribe();
+                    tokio::spawn(async move { crate::lanshare::start(st, rx).await });
+                } else {
+                    crate::lanshare::stop(state).await;
+                }
+                state.emit(protocol::DaemonEvent::LanShareChanged { enabled });
+                Ok(Response::Ok)
             }
             Request::SetTransferLimits { download_bps, upload_bps } => {
                 crate::transfers::set_limits(state, download_bps, upload_bps).await?;

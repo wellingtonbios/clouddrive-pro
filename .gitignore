@@ -33,3 +33,5 @@ desktop.ini
 # logs
 *.log
 logs/
+# Sidecar do daemon — gerado por build, nunca commitar binário
+apps/desktop/src-tauri/binaries/

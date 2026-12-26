@@ -66,6 +66,10 @@ pub enum Request {
     ListTransferHistory { limit: u32 },
     /// Eventos recentes de acesso a arquivos nas unidades montadas (seção 9).
     ListAccessEvents { limit: u32 },
+    /// Configuração atual do compartilhamento LAN (seção 11).
+    GetLanShare,
+    /// Liga/desliga o compartilhamento LAN — efeito imediato, sem reinício.
+    SetLanShare { enabled: bool },
     /// Limites globais de banda em bytes/s (0 = sem limite) — aplicados já
     /// às transferências em andamento, não só às futuras.
     SetTransferLimits { download_bps: u64, upload_bps: u64 },
@@ -98,6 +102,9 @@ pub enum Response {
     TransferHistory { items: Vec<TransferHistoryEntry> },
     /// Eventos de acesso ordenados do mais recente ao mais antigo.
     AccessEvents { items: Vec<clouddrive_monitor::AccessEvent> },
+    /// Estado do compartilhamento LAN: porta, token de acesso e endereços
+    /// locais onde a UI pode ser alcançada.
+    LanShare { enabled: bool, port: u16, token: String },
     /// Id da transferência enfileirada (resposta a CopyRemoteFile).
     TransferEnqueued { id: Uuid },
     Ok,
@@ -131,6 +138,8 @@ pub enum DaemonEvent {
     /// O fluxo de conexão falhou (usuário negou, timeout, erro de rede).
     AccountConnectFailed { provider: ProviderKind, message: String },
     AccountDisconnected { id: Uuid },
+    /// Compartilhamento LAN ligado/desligado (seção 11).
+    LanShareChanged { enabled: bool },
     /// Monitoramento de acesso a arquivos (seção 9) — alimenta a tela em tempo real.
     FileAccess(FileAccessEvent),
 }

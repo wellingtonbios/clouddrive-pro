@@ -301,3 +301,56 @@ em **539 s** (cada read de 4 KiB virava uma requisição HTTP síncrona).
 - **Tela de unidades na UI desktop:** criar (conta + letra livre), montar,
   desmontar, remover e alternar auto-mount — estado de montagem em tempo real
   via `ListMounts` + eventos `drive_mounted`/`drive_unmounted`.
+
+## ADR-016 — Hardening de produção: bandeja, autostart, migração OAuth, LAN share e instalador NSIS
+
+**Status**: aceito — validado em Windows 11 real (2025-12).
+
+### Contexto
+
+As fases 1–5 provaram a tecnologia; faltava o caminho de produção: o usuário
+final instala, e tudo funciona sem terminal nem `.env`. Esta ADR registra as
+decisões de empacotamento e operação doméstica.
+
+### Decisões
+
+**Bandeja do sistema (tray)**: fechar a janela esconde para a bandeja — o
+daemon é o processo de fundo real e continua montado. Encerrar tudo é escolha
+explícita no menu da bandeja ("Sair" encerra UI + daemon, desmontando as
+unidades limpa e honestamente).
+
+**Autostart**: chave `Run` do registro por usuário (`HKCU`, sem admin),
+lançando com `--minimized` — a UI sobe direto na bandeja e o auto-mount do
+daemon recria as letras sozinho.
+
+**Credenciais OAuth sem `.env`**: na primeira subida, o daemon importa as
+credenciais disponíveis no ambiente/`.env` para as settings cifradas do
+usuário (sem sobrescrever valores já configurados). O app instalado reutiliza
+o banco por usuário e funciona sem qualquer arquivo de desenvolvimento.
+
+**Compartilhamento LAN (seção 11)**: servidor HTTP/1.1 mínimo implementado à
+mão — escopo deliberadamente estrito: apenas GET, connection-close (sem
+keep-alive/chunked/pipelining), Range para downloads parciais, token aleatório
+de 128 bits obrigatório em toda requisição (query ou Bearer). Superfície
+pequena é superfície auditável. Liga/desliga dinamicamente pela UI sem reinício.
+A resolução de caminhos anda pelas listagens do provedor — independe de a
+unidade estar montada. Validado E2E: arquivo semeado via filesystem montado,
+baixado via LAN com hash SHA-256 idêntico byte a byte; requisições sem token
+recebem 403; desligar fecha a porta imediatamente.
+
+**Instalador NSIS por usuário**: `perUser` (sem exigir admin), daemon embutido
+como sidecar `externalBin` ao lado do executável da UI — o descobridor do
+daemon (`start_daemon`) já procura essa posição por padrão.
+
+**WinFsp permanece pré-requisito externo**: seu instalador exige admin e
+reboot potencial — embutí-lo violaria o princípio de instalação por usuário e
+a licença de redistribuição precisa ser revista. A UI deve orientar quando a
+montagem falhar por driver ausente.
+
+### Consequências
+
+- Instalar e usar não requer terminal, `.env` nem conhecimento de Rust.
+- A fragmentação de build (`libclang` via pip) foi resolvida de forma
+  persistente em `.cargo/config.toml` (`[env] LIBCLANG_PATH`).
+- Compartilhamento LAN é somente leitura nesta versão — escrita pela LAN
+  exigiria escritas condicionais remotas e fica para revisão futura.

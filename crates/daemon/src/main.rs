@@ -45,6 +45,26 @@ async fn run_daemon() -> clouddrive_core::Result<()> {
     info!(path = %db_path.display(), "abrindo banco de dados");
     let store = SettingsStore::open(&db_path).await?;
 
+    // Migração de credenciais OAuth do ambiente para as configurações
+    // persistidas: o app instalado não tem `.env` nem cwd previsível — uma
+    // vez importados, os clientes OAuth vivem no banco e a resolução
+    // (settings → ambiente) os encontra em qualquer contexto de execução.
+    for (setting_key, env_var) in [
+        (clouddrive_daemon::accounts::setting_keys::GOOGLE_CLIENT_ID, "GOOGLE_CLIENT_ID"),
+        (clouddrive_daemon::accounts::setting_keys::GOOGLE_CLIENT_SECRET, "GOOGLE_CLIENT_SECRET"),
+        (clouddrive_daemon::accounts::setting_keys::MICROSOFT_CLIENT_ID, "AZURE_CLIENT_ID"),
+    ] {
+        let existing: String = store.get_setting(setting_key, String::new()).await.unwrap_or_default();
+        if existing.trim().is_empty() {
+            if let Ok(value) = std::env::var(env_var) {
+                if !value.trim().is_empty() {
+                    let _ = store.set_setting(setting_key, &value).await;
+                    info!(chave = setting_key, "credencial OAuth importada do ambiente para as configurações");
+                }
+            }
+        }
+    }
+
     let token = load_or_create_ipc_token()?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let state = Arc::new(DaemonState::new(store, token, shutdown_tx));

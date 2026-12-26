@@ -114,6 +114,12 @@ export interface DaemonEventPayload {
   error?: string | null;
 }
 
+export interface LanShareState {
+  enabled: boolean;
+  port: number;
+  token: string;
+}
+
 export const api = {
   getDaemonStatus: () => invoke<DaemonConnectionStatus>("get_daemon_status"),
   startDaemon: () => invoke<string>("start_daemon"),
@@ -142,4 +148,8 @@ export const api = {
   setTransferLimits: (downloadBps: number, uploadBps: number) =>
     invoke<void>("set_transfer_limits", { downloadBps, uploadBps }),
   listAccessEvents: () => invoke<AccessEvent[]>("list_access_events"),
+  getLanShare: () => invoke<LanShareState>("get_lan_share"),
+  setLanShare: (enabled: boolean) => invoke<void>("set_lan_share", { enabled }),
+  getAutostart: () => invoke<boolean>("get_autostart"),
+  setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
 };

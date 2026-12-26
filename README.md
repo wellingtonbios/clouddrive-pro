@@ -2,7 +2,14 @@
 
 Plataforma multiplataforma que monta armazenamento em nuvem (Google Drive, Microsoft OneDrive) como unidades de disco virtuais reais no Windows, Linux e Android — leitura sob demanda, transferências inteligentes entre nuvens, cache criptografado e gerenciamento centralizado de dispositivos.
 
-> **Estado atual: Fase 3 concluída** — unidades Windows reais montadas pelo daemon: OneDrive e Google Drive como letras no Explorer, com auto-mount na subida do serviço, tela de gerenciamento de unidades na UI e validação completa contra as nuvens reais. Veja [docs/architecture.md](docs/architecture.md) para as decisões técnicas e o roadmap de fases.
+> **Estado atual: produto Windows instalável (v0.1.0)** — instalador NSIS por usuário (sem admin): instala, abre, o serviço sobe sozinho e as nuvens montam automaticamente como letras no Explorer. Validado em ciclo limpo de instalação: escrita/leitura íntegras byte a byte, transferências nuvem→nuvem, cache criptografado persistente, monitoramento por processo com PID real, locks distribuídos e compartilhamento LAN. Linux e Android permanecem roadmap. Veja [docs/architecture.md](docs/architecture.md) para as decisões técnicas.
+
+## Instalar e usar (Windows)
+
+1. Pré-requisito: **WinFsp** instalado (<https://winfsp.dev>) — driver de filesystem em modo usuário.
+2. Execute `CloudDrive Pro_0.1.0_x64-setup.exe` (gerado em `target/release/bundle/nsis/` pelo `pnpm tauri:build`) — instalação por usuário, sem privilégios de administrador.
+3. Abra o CloudDrive Pro: o serviço inicia sozinho e as unidades configuradas montam automaticamente. Fechar a janela mantém tudo rodando na bandeja do sistema; "Sair" no menu da bandeja encerra de verdade.
+4. Configurações: autostart no login do Windows (chave Run em HKCU), compartilhamento LAN somente leitura com token, tema e idioma.
 
 ## Visão geral da arquitetura
 

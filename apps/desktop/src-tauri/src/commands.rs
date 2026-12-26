@@ -358,6 +358,29 @@ pub async fn cancel_transfer(id: String) -> Result<(), String> {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LanShareState {
+    pub enabled: bool,
+    pub port: u16,
+    pub token: String,
+}
+
+#[tauri::command]
+pub async fn get_lan_share() -> Result<LanShareState, String> {
+    match call_daemon(&Request::GetLanShare).await? {
+        Response::LanShare { enabled, port, token } => Ok(LanShareState { enabled, port, token }),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+#[tauri::command]
+pub async fn set_lan_share(enabled: bool) -> Result<(), String> {
+    match call_daemon(&Request::SetLanShare { enabled }).await? {
+        Response::Ok => Ok(()),
+        other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
 #[tauri::command]
 pub async fn list_access_events() -> Result<serde_json::Value, String> {
     match call_daemon(&Request::ListAccessEvents { limit: 100 }).await? {
@@ -380,6 +403,55 @@ pub async fn set_transfer_limits(download_bps: u64, upload_bps: u64) -> Result<(
         Response::Ok => Ok(()),
         Response::Error { message } => Err(message),
         other => Err(format!("resposta inesperada: {other:?}")),
+    }
+}
+
+
+/// Autostart no login do Windows: chave Run em HKCU — sem serviço, sem
+/// administração. O `--minimized` faz a UI nascer escondida na bandeja.
+#[cfg(windows)]
+fn autostart_entry() -> Result<winreg::RegKey, String> {
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            winreg::enums::KEY_READ | winreg::enums::KEY_WRITE,
+        )
+        .map_err(|e| format!("falha ao abrir registro de autostart: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_autostart() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let key = autostart_entry()?;
+        let value: std::result::Result<String, _> = key.get_value("CloudDrivePro");
+        Ok(value.is_ok())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub async fn set_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let key = autostart_entry()?;
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let cmd = format!("\"{}\" --minimized", exe.display());
+            key.set_value("CloudDrivePro", &cmd).map_err(|e| format!("falha ao gravar autostart: {e}"))?;
+        } else {
+            // Ausência é o estado desligado — erro de "não existe" é irrelevante.
+            let _ = key.delete_value("CloudDrivePro");
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("autostart ainda não implementado nesta plataforma".into())
     }
 }
 

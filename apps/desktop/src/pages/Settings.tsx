@@ -16,9 +16,12 @@ export default function SettingsPage() {
   const [language, setLanguage] = useState(i18n.language);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "error">("idle");
   const [backends, setBackends] = useState<BackendAvailability[]>([]);
+  const [autostart, setAutostartState] = useState<boolean>(false);
+  const [autostartBusy, setAutostartBusy] = useState(false);
 
   useEffect(() => {
     api.detectFsBackends().then(setBackends).catch(() => {});
+    api.getAutostart().then(setAutostartState).catch(() => {});
   }, []);
 
   const changeLanguage = async (lang: string) => {
@@ -30,6 +33,18 @@ export default function SettingsPage() {
       setSaveState("idle");
     } catch {
       setSaveState("error");
+    }
+  };
+
+  const toggleAutostart = async () => {
+    setAutostartBusy(true);
+    try {
+      await api.setAutostart(!autostart);
+      setAutostartState(!autostart);
+    } catch {
+      // estado visual não mente: só muda quando o daemon/registro confirma
+    } finally {
+      setAutostartBusy(false);
     }
   };
 
@@ -64,6 +79,21 @@ export default function SettingsPage() {
               {t("dashboard.offline")} — {t("settingsPage.languageDesc")}
             </p>
           )}
+        </section>
+
+        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="mb-1 font-medium">{t("settingsPage.startup")}</h2>
+          <p className="mb-4 text-sm text-slate-500">{t("settingsPage.startupDesc")}</p>
+          <label className="flex items-center gap-3 text-sm">
+            <input
+              type="checkbox"
+              checked={autostart}
+              disabled={autostartBusy}
+              onChange={toggleAutostart}
+              className="h-4 w-4"
+            />
+            {t("settingsPage.startupToggle")}
+          </label>
         </section>
 
         <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">

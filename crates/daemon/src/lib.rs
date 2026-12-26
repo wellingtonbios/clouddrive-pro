@@ -5,6 +5,7 @@
 //! fechar a janela nunca desmonta unidades nem interrompe transferências.
 
 pub mod accounts;
+pub mod lanshare;
 pub mod mounts;
 pub mod server;
 pub mod transfers;

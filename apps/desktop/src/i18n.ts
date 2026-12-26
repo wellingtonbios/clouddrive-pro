@@ -6,6 +6,9 @@ import { initReactI18next } from "react-i18next";
 const resources = {
   "pt-BR": {
     translation: {
+        "settingsPage.startup": "Inicialização",
+        "settingsPage.startupDesc": "O serviço monta suas nuvens automaticamente quando você entra no Windows.",
+        "settingsPage.startupToggle": "Iniciar com o Windows (bandeja)",
         "monitoring.subtitle": "Quem está acessando seus arquivos, em tempo real",
         "monitoring.live": "tempo real",
         "monitoring.ops": "operações",
@@ -155,7 +158,14 @@ const resources = {
       },
       sharing: {
         title: "Compartilhamento",
-        hint: "O compartilhamento de unidades na rede local (WebDAV/HTTPS) chega na Fase 5.",
+        subtitle: "Acesse suas nuvens a partir de outros dispositivos da rede local",
+        lanShare: "Compartilhamento na rede local",
+        description: "Servidor HTTP somente leitura, protegido por token. Ideal para TV, tablet e outros PCs.",
+        port: "Porta",
+        accessUrl: "Endereço de acesso",
+        copy: "Copiar",
+        copied: "Copiado!",
+        warning: "Qualquer dispositivo com o endereço completo pode ler seus arquivos enquanto o compartilhamento estiver ligado. Use apenas em redes confiáveis — o token é o único segredo.",
       },
       security: {
         title: "Segurança",
@@ -187,6 +197,9 @@ const resources = {
   },
   en: {
     translation: {
+        "settingsPage.startup": "Startup",
+        "settingsPage.startupDesc": "The service mounts your clouds automatically when you sign in to Windows.",
+        "settingsPage.startupToggle": "Start with Windows (system tray)",
         "monitoring.subtitle": "Who is accessing your files, in real time",
         "monitoring.live": "live",
         "monitoring.ops": "operations",
@@ -336,7 +349,14 @@ const resources = {
       },
       sharing: {
         title: "Sharing",
-        hint: "LAN drive sharing (WebDAV/HTTPS) arrives in Phase 5.",
+        subtitle: "Access your clouds from other devices on the local network",
+        lanShare: "Local network sharing",
+        description: "Read-only HTTP server protected by token. Ideal for TV, tablet and other PCs.",
+        port: "Port",
+        accessUrl: "Access URL",
+        copy: "Copy",
+        copied: "Copied!",
+        warning: "Any device with the full URL can read your files while sharing is on. Use only on trusted networks — the token is the only secret.",
       },
       security: {
         title: "Security",

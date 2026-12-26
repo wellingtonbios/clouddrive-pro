@@ -366,6 +366,29 @@ async fn run(args: Vec<String>) -> i32 {
             }
         })
         .await,
+        "share" => {
+            let enabled = args.get(1).map(|a| a == "on").unwrap_or(false);
+            with_conn(|mut conn| async move {
+                if args.get(1).is_none() {
+                    match conn.call(&Request::GetLanShare).await {
+                        Ok(Response::LanShare { enabled, port, token }) => {
+                            println!("compartilhamento: {} porta {} token {}", if enabled { "ligado" } else { "desligado" }, port, token);
+                            0
+                        }
+                        other => { eprintln!("resposta inesperada: {other:?}"); 1 }
+                    }
+                } else {
+                    match conn.call(&Request::SetLanShare { enabled }).await {
+                        Ok(Response::Ok) => {
+                            println!("compartilhamento {}", if enabled { "ligado" } else { "desligado" });
+                            0
+                        }
+                        other => { eprintln!("resposta inesperada: {other:?}"); 1 }
+                    }
+                }
+            })
+            .await
+        }
         "access" => with_conn(|mut conn| async move {
             match conn.call(&Request::ListAccessEvents { limit: 30 }).await {
                 Ok(Response::AccessEvents { items }) => {

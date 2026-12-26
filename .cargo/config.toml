@@ -6,3 +6,8 @@
 # apontando para um diretório local fora de pastas sincronizadas.
 [build]
 target-dir = "C:/Users/welli/.clouddrive-build/target"
+
+# libclang para o bindgen do winfsp-sys (ADR-015). Instalação sem admin:
+# `pip install libclang` — a DLL fica no site-packages do usuário.
+[env]
+LIBCLANG_PATH = { value = "C:/Users/welli/AppData/Roaming/Python/Python314/site-packages/clang/native", relative = false }

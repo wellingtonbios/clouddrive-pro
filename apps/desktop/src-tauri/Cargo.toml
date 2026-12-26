@@ -9,7 +9,7 @@ license = "MIT"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 clouddrive-core = { path = "../../../crates/core" }
 clouddrive-ipc = { path = "../../../crates/ipc" }
 clouddrive-settings = { path = "../../../crates/settings" }
@@ -20,6 +20,9 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
+
+[target."cfg(windows)".dependencies]
+winreg = "0.52"
 
 [features]
 default = ["custom-protocol"]

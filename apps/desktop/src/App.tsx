@@ -10,6 +10,7 @@ import SettingsPage from "./pages/Settings";
 import TransfersPage from "./pages/Transfers";
 import MonitoringPage from "./pages/Monitoring";
 import SecurityPage from "./pages/Security";
+import SharingPage from "./pages/Sharing";
 import PlaceholderPage from "./pages/Placeholder";
 
 type PageId =
@@ -100,7 +101,7 @@ export default function App() {
         {page === "cache" && <PlaceholderPage titleKey="cachePage.title" hintKey="cachePage.hint" />}
         {page === "monitoring" && <MonitoringPage />}
         {page === "devices" && <PlaceholderPage titleKey="devices.title" hintKey="devices.hint" />}
-        {page === "sharing" && <PlaceholderPage titleKey="sharing.title" hintKey="sharing.hint" />}
+        {page === "sharing" && <SharingPage />}
       </main>
     </div>
   );
