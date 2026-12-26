@@ -19,8 +19,14 @@ use serde::{Deserialize, Serialize};
 
 pub mod ops;
 pub mod detect;
+pub mod cloudfs;
+#[cfg(windows)]
+pub mod winfsp_backend;
 
-pub use ops::{DirEntry, FileSystemOps, FsStat};
+pub use cloudfs::CloudFs;
+pub use ops::{CallerContext, DirEntry, FileSystemOps, FsStat};
+#[cfg(windows)]
+pub use winfsp_backend::WinfspBackend;
 
 /// Backends de filesystem virtual suportados por plataforma.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

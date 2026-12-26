@@ -52,6 +52,20 @@ via exceção FLOSS — exige que o projeto permaneça sob licença open source
 (atendido: MIT) e que o aviso de copyright do WinFsp conste na UI e na
 documentação. Dokan é a alternativa de licença mais permissiva.
 
+**Resultado da PoC (Fase 3, medido contra OneDrive e Google Drive reais):**
+WinFsp validado de ponta a ponta pelo caminho real do produto — daemon monta
+via IPC (`devcli mount`), a letra aparece no Windows e sustenta listagem,
+leitura íntegra byte a byte (SHA-256 conferido em arquivo de 2,4 MB), escrita
+com upload confirmado na nuvem, rename, delete e a dança salvar-como do
+Office (tmp → write → rename). Desmontagem limpa tanto por IPC quanto por
+morte abrupta do processo (o driver desfaz o dispositivo sozinho).
+**Decisão: WinFsp adotado; a avaliação comparativa do Dokan fica
+indefinidamente suspensa** — não há ganho esperado que justifique o custo de
+manter dois backends Windows enquanto o validado não apresentar limitação
+concreta. A licença LGPL-3.0 do crate `winfsp-rs` é atendida por relinkagem
+dinâmica: o binário carrega `winfsp-x64.dll` em runtime via delay-load e o
+projeto é open source (MIT) com avisos de copyright na documentação.
+
 ## ADR-004 — IPC local com token de autorização por usuário
 
 **Decisão:** frames JSON delimitados por comprimento (u32 LE) sobre named
@@ -188,6 +202,50 @@ provedores atuais: **19/19 CONFORME** (Google 21s, OneDrive 18s).
 **Consequências:** bugs de protocolo passam a ser descobertos em minutos, na
 máquina do desenvolvedor, em vez de na montagem real da Fase 3.
 
+## ADR-015 — Montagem real: `CloudFs`, write-back e caches com invalidação disciplinada
+
+**Contexto:** entre as APIs REST dos provedores e o kernel do Windows existe
+um abismo semântico — o kernel espera resolução de caminhos case-insensitive,
+metadados instantâneos, leituras de ~4 KiB e semântica de close-flush; as
+nuvens oferecem ids opacos, latência de centenas de ms e upload de arquivo
+inteiro. A Fase 3 mediu o custo de ignorar isso: 2,4 MB lidos pelo Explorer
+em **539 s** (cada read de 4 KiB virava uma requisição HTTP síncrona).
+
+**Decisão — arquitetura em camadas dentro de `clouddrive-mount`:**
+
+1. **`CloudFs`** implementa `FileSystemOps` sobre qualquer `StorageProvider`:
+   normalização de caminhos Windows, resolução componente a componente com
+   case-insensitivity, write-back (escritas vão para buffer local e sobem no
+   flush/close), leitura por ranges e estatísticas de volume.
+2. **Cache de segmentos de leitura:** reads são servidos de segmentos de
+   1 MiB baixados uma única vez — a mesma leitura de 2,4 MB caiu para
+   **3,7 s (145×)** com hash idêntico. O kernel lê sequencialmente, então o
+   segmento seguinte quase sempre já é necessário: cache hit massivo.
+3. **Caches de metadados com invalidação disciplinada** — positiva (TTL
+   curto) e negativa (caminhos inexistentes, essencial porque o Windows
+   sonda arquivos antes de criá-los). Dois bugs reais ensinaram a regra de
+   ouro: **toda mutação invalida o cache negativo do caminho afetado** —
+   create+flush e rename precisam invalidar o DESTINO, não só a origem; a
+   dança do Office falhava porque a sonda negativa pré-rename sobrevivia.
+4. **`WinfspBackend`** é a camada fina: implementa `FileSystemContext` do
+   `winfsp-rs` traduzindo cada callback para `FileSystemOps` via `block_on`
+   na runtime tokio do daemon. Handles abertos carregam o caminho em
+   `RwLock<String>` porque rename precisa atualizar o caminho de handles já
+   abertos (imutáveis nos callbacks).
+
+**Requisitos de build/runtime descobertos (permanentes):**
+
+- `winfsp-sys` usa bindgen → exige **libclang** no build; nesta máquina vem
+  do pacote pip `libclang` (`LIBCLANG_PATH` apontando para
+  `.../site-packages/clang/native`). Documentado no README.
+- A DLL `winfsp-x64.dll` NÃO pode ser importada estaticamente: o processo
+  nem inicia sem o driver. O binário final precisa de **delay-load** —
+  `build.rs` no crate do daemon invoca `winfsp::build::winfsp_link_delayload()`
+  (link-args de dependências não propagam no cargo; tem que ser no crate final).
+- Guards de `parking_lot` nunca atravessam `.await`/`block_on` — clonar o
+  caminho antes (clippy `await_holding_lock` reforça; risco real de stall de
+  rede segurando lock de handle).
+
 ## Decisões de UI/UX registradas
 
 - **Sem funcionalidade simulada:** páginas de fases futuras informam a fase de
@@ -200,14 +258,16 @@ máquina do desenvolvedor, em vez de na montagem real da Fase 3.
 
 | Item | Por quê | Quando |
 |---|---|---|
-| Montagem real de unidades | exige driver WinFsp/Dokan | Fase 3 |
+| Auto-mount na subida do daemon (`auto_mount` já persistido) | precisa de política de retry offline | Fase 3 final |
+| UI de unidades (montar/desmontar pelo Tauri) | IPC já suporta; falta a tela | Fase 3 final |
 | Shared Drives / bibliotecas SharePoint | escopo corporativo adicional | fase futura |
-| Tela de setup das credenciais OAuth na UI | hoje vêm de `.env`/ambiente em dev | Fase 3/4 |
-| Tray icon / autostart no login | depende das unidades existirem | Fase 3 |
+| Tela de setup das credenciais OAuth na UI | hoje vêm de `.env`/ambiente em dev | Fase 4 |
+| Tray icon / autostart no login | depende das unidades existirem | Fase 4 |
 | Eventos IPC reais (progresso etc.) | dependem do motor de transferências | Fase 4 |
 | ACLs restritivas extras no pipe | hardening adicional ao token | Fase 5 |
 | Bindings UniFFI / crate ffi | só faz sentido com o app Android | Fase 7 |
 | Crate share (compartilhamento LAN) | — | Fase 5 |
+| Avaliação comparativa Dokan | suspensa: WinFsp validado, sem ganho esperado | só se WinFsp limitar |
 
 ## Estado da Fase 2 (concluída)
 
@@ -222,3 +282,19 @@ máquina do desenvolvedor, em vez de na montagem real da Fase 3.
 - Ferramentas permanentes: `devcli` (ping/status/accounts/connect/ls/quota)
   e `apitest` (conformidade + `rm` para limpeza).
 - Suíte `cargo test --workspace` verde; `clippy --all-targets -D warnings` limpo.
+
+## Estado da Fase 3 (montagem real — validada, integração final em andamento)
+
+- `CloudFs` completo com 12 testes unitários verdes: resolução de caminhos,
+  caches positivo/negativo, write-back, ranges, segmentos de 1 MiB.
+- Backend WinFsp implementado e validado contra as nuvens REAIS pelos dois
+  provedores: montagem em letra (G:/H:), listagem, leitura íntegra
+  (SHA-256 byte a byte), escrita com confirmação na nuvem, rename, delete,
+  dança do Office, desmontagem limpa por IPC e por morte do processo.
+- Leitura sequencial de 2,4 MB: **539 s → 3,7 s** após cache de segmentos.
+- Integração daemon: `devcli drive-add/mount/unmount` operam via IPC; o
+  daemon é dono das montagens e desmonta tudo no encerramento; montagem sem
+  credenciais no cofre falha rápido com `NotAuthenticated` em vez de letra
+  morta (bug achado pelo teste e2e).
+- Pendente para fechar a fase: auto-mount, tela de unidades na UI, e a
+  integração final commitada.

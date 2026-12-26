@@ -293,6 +293,17 @@ pub async fn provider_for(
         .get_account(account_id)
         .await?
         .ok_or_else(|| Error::NotFound("conta não encontrada".into()))?;
+
+    // Fail-fast local: sem tokens no cofre, qualquer operação falharia na
+    // primeira chamada à nuvem — melhor recusar já com mensagem clara do que
+    // montar uma letra morta no Explorer (rede indisponível não é testada
+    // aqui de propósito: a montagem offline é legítima e os erros de acesso
+    // aparecem por operação).
+    let tokens = state.token_store.load(&account.secret_key).await?;
+    if tokens.is_none() {
+        return Err(Error::NotAuthenticated);
+    }
+
     let session = session_for(state, &account).await?;
     match account.provider {
         ProviderKind::GoogleDrive => Ok(Arc::new(clouddrive_provider_gdrive::GoogleDriveProvider::new(session))),

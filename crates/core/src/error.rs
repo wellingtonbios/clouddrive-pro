@@ -22,6 +22,12 @@ pub enum Error {
     #[error("não encontrado: {0}")]
     NotFound(String),
 
+    #[error("já existe: {0}")]
+    AlreadyExists(String),
+
+    #[error("entrada inválida: {0}")]
+    InvalidInput(String),
+
     #[error("permissão insuficiente: {0}")]
     PermissionDenied(String),
 

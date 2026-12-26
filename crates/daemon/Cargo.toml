@@ -12,6 +12,7 @@ clouddrive-ipc = { path = "../ipc" }
 clouddrive-auth = { path = "../auth" }
 clouddrive-provider-gdrive = { path = "../provider-gdrive" }
 clouddrive-provider-onedrive = { path = "../provider-onedrive" }
+clouddrive-mount = { path = "../mount" }
 chrono.workspace = true
 futures.workspace = true
 bytes.workspace = true
@@ -26,6 +27,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 uuid.workspace = true
+
+[build-dependencies]
+winfsp = { version = "0.13", features = ["delayload"] }
 
 [dev-dependencies]
 tempfile.workspace = true

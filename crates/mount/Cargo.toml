@@ -10,7 +10,18 @@ clouddrive-core = { path = "../core" }
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+futures.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
 async-trait.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winfsp = '0.13'
+widestring = '1'
+windows = { version = '0.61.1', features = ['Win32_Foundation', 'Win32_Security', 'Win32_Security_Authorization', 'Win32_Storage_FileSystem', 'Win32_System_Registry', 'Win32_System_LibraryLoader'] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -8,6 +8,10 @@
 //!   devcli disconnect <id>             desconecta uma conta
 //!   devcli ls <conta-id> [pasta-id]    lista a pasta remota (raiz por padrão)
 //!   devcli quota <conta-id>            cota de armazenamento da conta
+//!   devcli drives                      lista unidades configuradas
+//!   devcli drive-add <conta-id> <letra>  cria unidade para a conta na letra
+//!   devcli mount <unidade-id>          monta a unidade (aparece no Explorer)
+//!   devcli unmount <unidade-id>        desmonta a unidade
 //!
 //! O token IPC é lido do diretório de dados do usuário — o mesmo arquivo
 //! que o daemon gera. Ferramenta de desenvolvedor: saída pensada para humanos.
@@ -102,6 +106,103 @@ async fn run(args: Vec<String>) -> i32 {
                     }
                     Err(e) => {
                         eprintln!("erro: {e}");
+                        1
+                    }
+                }
+            })
+            .await
+        }
+        "drives" => with_conn(|mut conn| async move {
+            match conn.call(&Request::ListDrives).await {
+                Ok(Response::Drives { items }) => {
+                    if items.is_empty() {
+                        println!("nenhuma unidade configurada — use drive-add");
+                    }
+                    for d in items {
+                        println!("{}  {}  {}  (conta {})", d.id, d.mount_point_display(), d.label, d.account_id);
+                    }
+                    0
+                }
+                other => {
+                    eprintln!("resposta inesperada: {other:?}");
+                    1
+                }
+            }
+        })
+        .await,
+        "drive-add" => {
+            let (Some(account_id), Some(letter)) = (
+                args.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()),
+                args.get(2).and_then(|s| s.chars().next()),
+            ) else {
+                eprintln!("uso: devcli drive-add <uuid-da-conta> <letra>");
+                return 2;
+            };
+            with_conn(|mut conn| async move {
+                let drive = clouddrive_core::DriveConfig {
+                    id: uuid::Uuid::new_v4(),
+                    label: format!("CloudDrive {letter}:"),
+                    letter: Some(letter.to_ascii_uppercase()),
+                    mount_dir: None,
+                    kind: clouddrive_core::MountKind::NetworkDrive,
+                    provider: clouddrive_core::ProviderKind::GoogleDrive,
+                    account_id,
+                    root_remote_id: String::new(),
+                    access_mode: clouddrive_core::AccessMode::ReadWrite,
+                    auto_mount: false,
+                    cache_policy: clouddrive_core::CachePolicy::default(),
+                    bandwidth: clouddrive_core::BandwidthLimit::default(),
+                };
+                let id = drive.id;
+                match conn.call(&Request::UpsertDrive { drive }).await {
+                    Ok(Response::Ok) => {
+                        println!("unidade criada: {id}");
+                        0
+                    }
+                    other => {
+                        eprintln!("erro ao criar unidade: {other:?}");
+                        1
+                    }
+                }
+            })
+            .await
+        }
+        "mount" => {
+            let Some(id) = args.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()) else {
+                eprintln!("uso: devcli mount <uuid-da-unidade>");
+                return 2;
+            };
+            with_conn(|mut conn| async move {
+                match conn.call(&Request::MountDrive { id }).await {
+                    Ok(Response::Ok) => {
+                        println!("unidade montada — verifique o Explorer");
+                        0
+                    }
+                    Ok(Response::Error { message }) => {
+                        eprintln!("falha ao montar: {message}");
+                        1
+                    }
+                    other => {
+                        eprintln!("resposta inesperada: {other:?}");
+                        1
+                    }
+                }
+            })
+            .await
+        }
+        "unmount" => {
+            let Some(id) = args.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()) else {
+                eprintln!("uso: devcli unmount <uuid-da-unidade>");
+                return 2;
+            };
+            with_conn(|mut conn| async move {
+                match conn.call(&Request::UnmountDrive { id }).await {
+                    Ok(Response::Ok) => {
+                        println!("unidade desmontada");
+                        0
+                    }
+                    other => {
+                        eprintln!("erro: {other:?}");
                         1
                     }
                 }

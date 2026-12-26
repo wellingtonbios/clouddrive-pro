@@ -2,7 +2,7 @@
 
 Plataforma multiplataforma que monta armazenamento em nuvem (Google Drive, Microsoft OneDrive) como unidades de disco virtuais reais no Windows, Linux e Android — leitura sob demanda, transferências inteligentes entre nuvens, cache criptografado e gerenciamento centralizado de dispositivos.
 
-> **Estado atual: Fase 2 concluída** — provedores Google Drive e OneDrive operacionais e validados contra as nuvens reais (bateria `apitest` 19/19 nos dois). Veja [docs/architecture.md](docs/architecture.md) para as decisões técnicas e o roadmap de fases.
+> **Estado atual: Fase 3 em andamento** — montagem real de unidades Windows funcionando: OneDrive e Google Drive montados como letras (G:/H:) pelo daemon, com listagem, leitura íntegra byte a byte, escrita, rename e delete validados contra as nuvens reais. Fase 2 concluída: provedores validados pela bateria `apitest` 19/19. Veja [docs/architecture.md](docs/architecture.md) para as decisões técnicas e o roadmap de fases.
 
 ## Visão geral da arquitetura
 
@@ -34,7 +34,8 @@ Princípio central: **a UI é apenas uma cliente do daemon**. Fechar a janela nu
 | Node.js | 24+ | para o frontend da UI desktop |
 | pnpm | 12+ | `npm install -g pnpm` |
 | WebView2 | presente no Windows 10/11 | exigido pelo Tauri |
-| WinFsp | 2.1 | necessário apenas a partir da Fase 3 (montagem) |
+| WinFsp | 2026 v2.2 | montagem de unidades (Fase 3) — driver + serviço |
+| libclang | pacote pip `libclang` | exigido pelo bindgen do `winfsp-sys` no build — exportar `LIBCLANG_PATH` apontando para `.../site-packages/clang/native` antes de compilar |
 
 ## Como compilar e testar
 
@@ -84,7 +85,7 @@ mencionando `cargo.exe` e a Policy ID `{0283ac0f-fff1-49ae-ada1-8a933130cad6}`.
 |---|---|---|
 | 1 — Fundação | workspace, crates, SQLite, logs, IPC, shell desktop | **concluída** |
 | 2 — Integração com nuvem | OAuth Google/Microsoft real, operações de API | **concluída** |
-| 3 — Montagem Windows | PoC WinFsp × Dokan, unidades G:/H: reais | pendente |
+| 3 — Montagem Windows | backend WinFsp, unidades reais via daemon+IPC | **em andamento** — montagem validada; faltam auto-mount e tela de unidades |
 | 4 — Transferências e cache | filas, streaming nuvem→nuvem, criptografia | pendente |
 | 5 — Recursos avançados | locks distribuídos, monitoramento, compartilhamento LAN | pendente |
 | 6 — Linux | FUSE3, pacotes DEB/RPM | pendente |
@@ -100,6 +101,8 @@ mencionando `cargo.exe` e a Policy ID `{0283ac0f-fff1-49ae-ada1-8a933130cad6}`.
 
 ## Licenciamento
 
-MIT — ver [LICENSE](LICENSE). O uso do WinFsp (a partir da Fase 3) se enquadra na exceção FLOSS do seu licenciamento GPLv3, que exige licença open source no projeto e o aviso de copyright do WinFsp na interface/documentação:
+MIT — ver [LICENSE](LICENSE). O uso do WinFsp se enquadra na exceção FLOSS do seu licenciamento GPLv3, que exige licença open source no projeto e o aviso de copyright do WinFsp na interface/documentação:
 
 > Este produto inclui componentes do **WinFsp — Windows File System Proxy, Copyright (C) Bill Zissimopoulos** — https://github.com/winfsp/winfsp
+
+Os bindings Rust (`winfsp-rs`, LGPL-3.0) são atendidos por vinculação dinâmica: o binário não embute a DLL — carrega `winfsp-x64.dll` em runtime via delay-load, e o código-fonte completo deste projeto é público, permitindo o relinking exigido pela LGPL.

@@ -52,6 +52,10 @@ pub trait FileSystemOps: Send + Sync {
     /// com flush no close (documentos Office dependem disso).
     async fn write(&self, path: &str, offset: u64, data: &[u8], caller: CallerContext) -> Result<usize>;
 
+    /// Trunca o arquivo para exatamente `size` bytes (zero-fill ao estender).
+    /// É a operação por trás do overwrite de handle existente no Windows.
+    async fn truncate(&self, path: &str, size: u64, caller: CallerContext) -> Result<()>;
+
     async fn create_file(&self, path: &str, caller: CallerContext) -> Result<()>;
     async fn create_dir(&self, path: &str, caller: CallerContext) -> Result<()>;
     async fn delete_file(&self, path: &str, caller: CallerContext) -> Result<()>;

@@ -32,6 +32,11 @@ pub struct DaemonState {
     /// Sessões de token por conta — construídas sob demanda, o cofre
     /// continua sendo a fonte da verdade.
     pub sessions: Mutex<HashMap<Uuid, Arc<Session>>>,
+    /// Montagens ativas por id de unidade (DriveConfig). O daemon é o dono:
+    /// desmonta tudo no encerramento.
+    pub mounts: Mutex<HashMap<Uuid, Box<dyn clouddrive_mount::MountHandle>>>,
+    /// Serializa mount/unmount por unidade — corridas duplicariam handles.
+    pub mount_lock: Mutex<()>,
 }
 
 impl DaemonState {
@@ -56,6 +61,8 @@ impl DaemonState {
             connections: AtomicU64::new(0),
             token_store,
             sessions: Mutex::new(HashMap::new()),
+            mounts: Mutex::new(HashMap::new()),
+            mount_lock: Mutex::new(()),
         }
     }
 
@@ -73,7 +80,7 @@ impl DaemonState {
             uptime_secs: self.started.elapsed().as_secs(),
             accounts,
             drives_configured: drives,
-            drives_mounted: 0,  // montagem real: Fase 3
+            drives_mounted: self.mounts.lock().await.len(),
             transfers_active: 0, // motor de transferências: Fase 4
             cache_bytes: 0,      // cache: Fase 4
         }
@@ -106,6 +113,9 @@ pub async fn run(state: Arc<DaemonState>, mut shutdown: watch::Receiver<bool>) -
             }
         }
     }
+    // Desmonta tudo antes de morrer — letras mortas no Explorer são o bug
+    // operacional mais visível que um daemon de montagem pode ter.
+    crate::mounts::unmount_all(&state).await;
     Ok(())
 }
 
@@ -216,12 +226,15 @@ async fn dispatch(request: Request, state: &Arc<DaemonState>) -> Response {
                 state.store.set_setting(&key, &value).await?;
                 Ok(Response::Ok)
             }
-            // Montagem real chega na Fase 3 — resposta honesta em vez de simulação.
-            Request::MountDrive { id } | Request::UnmountDrive { id } => {
-                let _ = id;
-                Ok(Response::Error {
-                    message: "montagem de unidades será implementada na Fase 3 (driver de filesystem virtual)".into(),
-                })
+            Request::MountDrive { id } => {
+                crate::mounts::mount_drive(state, id).await?;
+                state.emit(protocol::DaemonEvent::DriveMounted { id });
+                Ok(Response::Ok)
+            }
+            Request::UnmountDrive { id } => {
+                crate::mounts::unmount_drive(state, id).await?;
+                state.emit(protocol::DaemonEvent::DriveUnmounted { id });
+                Ok(Response::Ok)
             }
             Request::ConnectAccount { provider } => {
                 let url = crate::accounts::begin_connect(state, provider).await?;

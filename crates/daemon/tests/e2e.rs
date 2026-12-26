@@ -147,9 +147,12 @@ async fn daemon_completo_roundtrip() {
         other => panic!("esperava Drives, veio {other:?}"),
     }
 
-    // 6. MountDrive na Fase 1 responde erro honesto de não implementado.
-    let err = conn.call(&Request::MountDrive { id: drive.id }).await.unwrap_err();
-    assert!(err.to_string().contains("Fase 3"), "mensagem deve ser honesta sobre a fase: {err}");
+    // 6. MountDrive sem conta válida por trás falha honestamente — a unidade
+    // de teste aponta para uma conta inexistente, então a montagem real
+    // (implementada na Fase 3) deve recusar com erro, nunca fingir sucesso.
+    let result = conn.call(&Request::MountDrive { id: drive.id }).await;
+    let ok = matches!(result, Err(_) | Ok(Response::Error { .. }));
+    assert!(ok, "montagem sem conta válida deve falhar honestamente: {result:?}");
 
     // 7. Shutdown gracioso via protocolo.
     conn.call(&Request::Shutdown).await.unwrap();

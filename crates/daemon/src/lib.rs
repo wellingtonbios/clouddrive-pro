@@ -5,6 +5,7 @@
 //! fechar a janela nunca desmonta unidades nem interrompe transferências.
 
 pub mod accounts;
+pub mod mounts;
 pub mod server;
 
 use clouddrive_core::Result;
