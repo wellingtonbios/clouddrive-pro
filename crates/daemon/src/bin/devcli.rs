@@ -10,6 +10,7 @@
 //!   devcli quota <conta-id>            cota de armazenamento da conta
 //!   devcli drives                      lista unidades configuradas
 //!   devcli drive-add <conta-id> <letra>  cria unidade para a conta na letra
+//!   devcli drive-del <unidade-id>      desmonta e remove a configuração
 //!   devcli mount <unidade-id>          monta a unidade (aparece no Explorer)
 //!   devcli unmount <unidade-id>        desmonta a unidade
 //!
@@ -139,17 +140,34 @@ async fn run(args: Vec<String>) -> i32 {
                 return 2;
             };
             with_conn(|mut conn| async move {
+                // O provedor da unidade é o da conta — derivar em vez de
+                // assumir evita configurações incoerentes silenciosas.
+                let provider = match conn.call(&Request::ListAccounts).await {
+                    Ok(Response::Accounts { items }) => match items.iter().find(|a| a.id == account_id) {
+                        Some(a) => a.provider,
+                        None => {
+                            eprintln!("conta {account_id} não existe — conecte primeiro (devcli accounts)");
+                            return 1;
+                        }
+                    },
+                    other => {
+                        eprintln!("falha ao consultar contas: {other:?}");
+                        return 1;
+                    }
+                };
                 let drive = clouddrive_core::DriveConfig {
                     id: uuid::Uuid::new_v4(),
                     label: format!("CloudDrive {letter}:"),
                     letter: Some(letter.to_ascii_uppercase()),
                     mount_dir: None,
                     kind: clouddrive_core::MountKind::NetworkDrive,
-                    provider: clouddrive_core::ProviderKind::GoogleDrive,
+                    provider,
                     account_id,
                     root_remote_id: String::new(),
                     access_mode: clouddrive_core::AccessMode::ReadWrite,
-                    auto_mount: false,
+                    // auto-mount por padrão: a expectativa do produto é que a
+                    // unidade volte sozinha após reiniciar o daemon/máquina.
+                    auto_mount: true,
                     cache_policy: clouddrive_core::CachePolicy::default(),
                     bandwidth: clouddrive_core::BandwidthLimit::default(),
                 };
@@ -199,6 +217,28 @@ async fn run(args: Vec<String>) -> i32 {
                 match conn.call(&Request::UnmountDrive { id }).await {
                     Ok(Response::Ok) => {
                         println!("unidade desmontada");
+                        0
+                    }
+                    other => {
+                        eprintln!("erro: {other:?}");
+                        1
+                    }
+                }
+            })
+            .await
+        }
+        "drive-del" => {
+            let Some(id) = args.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()) else {
+                eprintln!("uso: devcli drive-del <uuid-da-unidade>");
+                return 2;
+            };
+            with_conn(|mut conn| async move {
+                // Desmontar antes é o caminho seguro: a config some junto com
+                // a letra, nunca deixando uma montagem órfã de configuração.
+                let _ = conn.call(&Request::UnmountDrive { id }).await;
+                match conn.call(&Request::DeleteDrive { id }).await {
+                    Ok(Response::Ok) => {
+                        println!("unidade removida");
                         0
                     }
                     other => {

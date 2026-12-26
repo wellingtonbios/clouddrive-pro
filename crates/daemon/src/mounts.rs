@@ -81,3 +81,47 @@ pub async fn unmount_all(state: &Arc<DaemonState>) {
         }
     }
 }
+
+/// Monta na subida do daemon todas as unidades marcadas com `auto_mount`.
+///
+/// Roda em tarefa de fundo para não atrasar o servidor IPC. Cada unidade tem
+/// até 3 tentativas espaçadas — o caso transitório real é o boot do Windows,
+/// quando o serviço do WinFsp pode ainda não estar pronto. Rede indisponível
+/// NÃO falha a montagem (o acesso falha por operação, como em qualquer disco
+/// de rede), então não há retry específico para isso. Falhas definitivas
+/// (sem credenciais, conta removida) são logadas e a unidade fica desmontada
+/// para montagem manual — nunca derrubam o daemon.
+pub async fn automount(state: Arc<DaemonState>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    let drives = match state.store.list_drives().await {
+        Ok(d) => d,
+        Err(e) => {
+            warn!(erro = %e, "auto-mount: falha ao listar unidades");
+            return;
+        }
+    };
+
+    for drive in drives.into_iter().filter(|d| d.auto_mount) {
+        for attempt in 1..=3u32 {
+            if *shutdown.borrow() {
+                return;
+            }
+            match mount_drive(&state, drive.id).await {
+                Ok(ponto) => {
+                    info!(unidade = %drive.id, ponto = %ponto, "auto-mount concluído");
+                    state.emit(clouddrive_ipc::protocol::DaemonEvent::DriveMounted { id: drive.id });
+                    break;
+                }
+                Err(e) if attempt < 3 => {
+                    info!(unidade = %drive.id, tentativa = attempt, erro = %e, "auto-mount: nova tentativa em breve");
+                    tokio::select! {
+                        _ = shutdown.changed() => return,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {}
+                    }
+                }
+                Err(e) => {
+                    warn!(unidade = %drive.id, erro = %e, "auto-mount falhou definitivamente — unidade disponível para montagem manual");
+                }
+            }
+        }
+    }
+}

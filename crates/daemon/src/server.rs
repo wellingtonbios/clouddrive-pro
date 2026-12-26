@@ -92,6 +92,14 @@ pub async fn run(state: Arc<DaemonState>, mut shutdown: watch::Receiver<bool>) -
     let mut listener = IpcListener::bind()?;
     info!(endpoint = %clouddrive_ipc::endpoint_name(), "servidor IPC escutando");
 
+    // Auto-mount em tarefa de fundo: unidades marcadas sobem sem intervenção
+    // do usuário — é o que torna a montagem persistente entre reinícios.
+    {
+        let state = Arc::clone(&state);
+        let shutdown_rx = shutdown.clone();
+        tokio::spawn(async move { crate::mounts::automount(state, shutdown_rx).await });
+    }
+
     loop {
         tokio::select! {
             _ = shutdown.changed() => {
