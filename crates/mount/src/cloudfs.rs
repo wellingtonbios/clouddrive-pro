@@ -15,12 +15,12 @@
 //! (desktop.ini etc.) — cache negativo evita tempestade de requisições.
 //!
 //! **Escrita write-back**: as APIs de nuvem não suportam escrita posicional —
-//! upload é sempre do conteúdo completo. Escritas acumulam num buffer em
-//! memória consolidado no `flush` (que o backend dispara no close/flush do
-//! handle). Ao abrir para escrever um arquivo existente, seu conteúdo é
-//! materializado no buffer — limitação honesta da PoC: arquivos acima de
-//! `WRITE_BACK_CAP` são recusados para escrita até o cache segmentado da
-//! Fase 4 (seção 7 da spec). Arquivos ainda não gravados na nuvem aparecem
+//! upload é sempre do conteúdo completo. Escritas acumulam num buffer
+//! consolidado no `flush` — em memória para arquivos pequenos, migrando
+//! para disco criptografado em segmentos (`writeback`) ao cruzar o limiar:
+//! não há teto de tamanho para escrita e a memória fica limitada a um
+//! segmento. Ao abrir para escrever um arquivo existente, seu conteúdo é
+//! materializado em fatias. Arquivos ainda não gravados na nuvem aparecem
 //! nas listagens do diretório (visibilidade dentro da sessão, como em NTFS).
 
 use async_trait::async_trait;
@@ -39,9 +39,6 @@ const META_TTL: Duration = Duration::from_secs(30);
 const NEGATIVE_TTL: Duration = Duration::from_secs(5);
 /// TTL da quota de volume.
 const QUOTA_TTL: Duration = Duration::from_secs(120);
-/// Tamanho máximo de arquivo aceito para escrita na PoC write-back
-/// (materialização integral em memória). Fase 4 remove este teto.
-const WRITE_BACK_CAP: u64 = 256 * 1024 * 1024;
 /// Máximo de páginas de listagem seguidas num diretório (200 itens/página).
 const MAX_LIST_PAGES: u32 = 50;
 
@@ -107,7 +104,7 @@ struct DirCacheEntry {
 
 /// Buffer de escrita write-back de um arquivo aberto para gravação.
 struct WriteBuffer {
-    data: Vec<u8>,
+    data: crate::writeback::WritebackBuffer,
     dirty: bool,
     /// `Some` quando o arquivo já existia na nuvem (overwrite); `None` para
     /// arquivo novo ainda não enviado.
@@ -123,15 +120,10 @@ struct WriteBuffer {
 }
 
 impl WriteBuffer {
-    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> usize {
-        let start = offset as usize;
-        let end = start.saturating_add(bytes.len());
-        if end > self.data.len() {
-            self.data.resize(end, 0);
-        }
-        self.data[start..end].copy_from_slice(bytes);
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<usize> {
+        let n = self.data.write_at(offset, bytes)?;
         self.dirty = true;
-        bytes.len()
+        Ok(n)
     }
 }
 
@@ -168,6 +160,7 @@ struct CloudFsState {
 
 /// Implementação de `FileSystemOps` sobre qualquer provedor de nuvem.
 pub struct CloudFs {
+    writeback_dir: std::path::PathBuf,
     provider: Arc<dyn StorageProvider>,
     state: Mutex<CloudFsState>,
     /// Cache persistente de segmentos em disco (Fase 4) — compartilhado entre
@@ -198,7 +191,15 @@ impl CloudFs {
             disk_cache: None,
             access_log: None,
             locks: None,
+            writeback_dir: std::env::temp_dir().join("clouddrive-writeback"),
         }
+    }
+
+    /// Diretório dos temporários de write-back — em produção fica no
+    /// data_dir do app (junto do cache), nunca em pasta compartilhada.
+    pub fn with_writeback_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.writeback_dir = dir;
+        self
     }
 
     /// Acopla o cache de disco criptografado — leituras passam a ter três
@@ -617,7 +618,7 @@ impl FileSystemOps for CloudFs {
                 out.push(DirEntry {
                     name: buf.display_name.clone(),
                     is_dir: false,
-                    size: buf.data.len() as u64,
+                    size: buf.data.len(),
                     modified_unix: chrono::Utc::now().timestamp(),
                     readonly: false,
                 });
@@ -640,7 +641,7 @@ impl FileSystemOps for CloudFs {
             if let Some(buf) = state.buffers.get(&canon(&norm)) {
                 return Ok(FsStat {
                     is_dir: false,
-                    size: buf.data.len() as u64,
+                    size: buf.data.len(),
                     modified_unix: chrono::Utc::now().timestamp(),
                     created_unix: chrono::Utc::now().timestamp(),
                 });
@@ -661,14 +662,11 @@ impl FileSystemOps for CloudFs {
 
         // Buffer write-back é a verdade da sessão para arquivos em escrita.
         {
-            let state = self.state.lock().await;
-            if let Some(buf) = state.buffers.get(&c) {
-                let start = offset as usize;
-                if start >= buf.data.len() {
-                    return Ok(Vec::new());
-                }
-                let end = (start + len).min(buf.data.len());
-                let slice = buf.data[start..end].to_vec();
+            let mut state = self.state.lock().await;
+            if let Some(buf) = state.buffers.get_mut(&c) {
+                // Leitura do próprio buffer write-back: passa pelo mesmo
+                // formato segmentado — disco devolve zeros nas lacunas.
+                let slice = buf.data.read_range(offset, len as u64)?;
                 self.record_access(clouddrive_monitor::AccessOperation::Read, &norm, caller.pid, slice.len() as u64, true);
                 return Ok(slice);
             }
@@ -705,12 +703,6 @@ impl FileSystemOps for CloudFs {
             // Primeira escrita em arquivo existente: materializa o conteúdo
             // original no buffer (escrita posicional exige a imagem completa).
             let entry = self.resolve(&norm).await?;
-            if entry.size > WRITE_BACK_CAP {
-                return Err(Error::Unsupported(format!(
-                    "arquivos acima de {} MiB ainda não são graváveis nesta versão (cache segmentado chega na Fase 4)",
-                    WRITE_BACK_CAP / 1024 / 1024
-                )));
-            }
 
             // Bloqueio (seção 8): local é garantia dura — dois processos do
             // dispositivo não editam o mesmo arquivo. Marcador na nuvem é
@@ -727,11 +719,21 @@ impl FileSystemOps for CloudFs {
                 }
             }
 
-            let content = if entry.size > 0 {
-                self.read_remote_range(&entry.id, 0, entry.size as usize).await?
-            } else {
-                Vec::new()
-            };
+            // Materialização em fatias de 16 MiB direto no write-back —
+            // o spillover para disco criptografado acontece naturalmente
+            // conforme o limiar é cruzado, sem pico de memória.
+            let mut content = crate::writeback::WritebackBuffer::new(self.writeback_dir.clone());
+            let mut fetched = 0u64;
+            while fetched < entry.size {
+                let take = (16 * 1024 * 1024u64).min(entry.size - fetched) as usize;
+                let fatia = self.read_remote_range(&entry.id, fetched, take).await?;
+                if fatia.is_empty() {
+                    break;
+                }
+                let n = fatia.len() as u64;
+                content.write_at(fetched, &fatia)?;
+                fetched += n;
+            }
             let mut state = self.state.lock().await;
             state.segments.remove(&c);
             state.buffers.insert(
@@ -752,7 +754,7 @@ impl FileSystemOps for CloudFs {
         let Some(buf) = state.buffers.get_mut(&c) else {
             return Err(Error::Internal("buffer de escrita sumiu".into()));
         };
-        let written = buf.write_at(offset, data);
+        let written = buf.write_at(offset, data)?;
         debug!(path = %norm, offset, len = data.len(), "escrita em buffer write-back");
         self.record_access(clouddrive_monitor::AccessOperation::Write, &norm, caller.pid, written as u64, true);
         Ok(written)
@@ -766,17 +768,11 @@ impl FileSystemOps for CloudFs {
             // write de zero bytes na posição zero força a materialização.
             self.write(&norm, 0, &[], caller).await?;
         }
-        if size > WRITE_BACK_CAP {
-            return Err(Error::Unsupported(format!(
-                "arquivos acima de {} MiB ainda não são graváveis nesta versão",
-                WRITE_BACK_CAP / 1024 / 1024
-            )));
-        }
         let mut state = self.state.lock().await;
         let Some(buf) = state.buffers.get_mut(&c) else {
             return Err(Error::Internal("buffer de escrita sumiu".into()));
         };
-        buf.data.resize(size as usize, 0);
+        buf.data.truncate(size)?;
         buf.dirty = true;
         Ok(())
     }
@@ -807,7 +803,7 @@ impl FileSystemOps for CloudFs {
         state.buffers.insert(
             c,
             WriteBuffer {
-                data: Vec::new(),
+                data: crate::writeback::WritebackBuffer::new(self.writeback_dir.clone()),
                 dirty: true,
                 existing_id: None,
                 base_version: None,
@@ -924,11 +920,11 @@ impl FileSystemOps for CloudFs {
         let norm = normalize_path(path);
         let c = canon(&norm);
 
-        let (data, existing_id, base_version, lock_resource, parent_canon, name) = {
-            let state = self.state.lock().await;
-            match state.buffers.get(&c) {
+        let (snapshot, existing_id, base_version, lock_resource, parent_canon, name) = {
+            let mut state = self.state.lock().await;
+            match state.buffers.get_mut(&c) {
                 Some(buf) if buf.dirty => (
-                    buf.data.clone(),
+                    buf.data.flush_snapshot()?,
                     buf.existing_id.clone(),
                     buf.base_version.clone(),
                     buf.lock_resource.clone(),
@@ -946,10 +942,11 @@ impl FileSystemOps for CloudFs {
             }
         };
 
-        let size = data.len() as u64;
+        let size = snapshot.len();
         debug!(path = %norm, size, "flush: enviando buffer write-back ao provedor");
-        let stream: clouddrive_core::ByteStream =
-            Box::pin(futures::stream::once(async move { Ok(bytes::Bytes::from(data)) }));
+        // Stream sequencial de segmentos — a memória fica limitada a um
+        // segmento mesmo para arquivos de centenas de GiB.
+        let stream: clouddrive_core::ByteStream = snapshot.into_stream();
 
         let parent_id = if existing_id.is_none() {
             if parent_canon == "\\" {

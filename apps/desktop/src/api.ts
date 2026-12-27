@@ -127,6 +127,9 @@ export const api = {
   listDrives: () => invoke<Drive[]>("list_drives"),
   getSetting: (key: string) => invoke<unknown>("get_setting", { key }),
   setSetting: (key: string, value: unknown) => invoke<void>("set_setting", { key, value }),
+  getCacheStats: () =>
+    invoke<{ used_bytes: number; entries: number; budget_bytes: number; encrypted: boolean; available: boolean }>("get_cache_stats"),
+  clearCache: () => invoke<void>("clear_cache"),
   detectFsBackends: () => invoke<BackendAvailability[]>("detect_fs_backends"),
   connectAccount: (provider: string) => invoke<string>("connect_account", { provider }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),

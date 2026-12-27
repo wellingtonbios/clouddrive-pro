@@ -103,7 +103,10 @@ impl DaemonState {
             drives_configured: drives,
             drives_mounted: self.mounts.lock().await.len(),
             transfers_active: 0, // motor de transferências: Fase 4
-            cache_bytes: 0,      // cache: Fase 4
+            cache_bytes: {
+                let guard = self.disk_cache.lock().await;
+                guard.as_ref().map(|c| c.total_bytes()).unwrap_or(0)
+            },
         }
     }
 }
@@ -267,6 +270,29 @@ async fn dispatch(request: Request, state: &Arc<DaemonState>) -> Response {
             }
             Request::SetSetting { key, value } => {
                 state.store.set_setting(&key, &value).await?;
+                // Orçamento do cache vale imediatamente: o cache é
+                // compartilhado por todas as montagens e o limite é atômico.
+                if key == "cache.budget_mb" {
+                    if let Some(mb) = value.as_u64() {
+                        if let Some(cache) = state.disk_cache.lock().await.as_ref() {
+                            cache.set_max_bytes(mb * 1024 * 1024);
+                        }
+                    }
+                }
+                Ok(Response::Ok)
+            }
+            Request::GetCacheStats => {
+                let guard = state.disk_cache.lock().await;
+                let (used, entries, budget, encrypted) = match guard.as_ref() {
+                    Some(c) => (c.total_bytes(), c.len() as u64, c.max_bytes(), c.is_encrypted()),
+                    None => (0, 0, 0, false),
+                };
+                Ok(Response::CacheStats { used_bytes: used, entries, budget_bytes: budget, encrypted })
+            }
+            Request::ClearCache => {
+                if let Some(cache) = state.disk_cache.lock().await.as_ref() {
+                    cache.clear()?;
+                }
                 Ok(Response::Ok)
             }
             Request::ListMounts => {

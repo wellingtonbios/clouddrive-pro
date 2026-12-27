@@ -14,6 +14,7 @@ use clouddrive_core::{Error, Result};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 struct EntryMeta {
@@ -25,7 +26,9 @@ struct EntryMeta {
 /// Cache de objetos em disco com controle de orçamento de espaço.
 pub struct DiskCache {
     dir: PathBuf,
-    max_bytes: u64,
+    /// Orçamento atômico: ajustável em tempo de execução — todas as
+    /// montagens compartilham o mesmo cache, então a mudança vale na hora.
+    max_bytes: AtomicU64,
     ttl: Duration,
     cipher: Option<CacheCipher>,
     index: Mutex<HashMap<String, EntryMeta>>,
@@ -56,7 +59,7 @@ impl DiskCache {
                 EntryMeta { size: meta.len(), last_access: modified, created: modified },
             );
         }
-        Ok(Self { dir, max_bytes, ttl, cipher, index: Mutex::new(index) })
+        Ok(Self { dir, max_bytes: AtomicU64::new(max_bytes), ttl, cipher, index: Mutex::new(index) })
     }
 
     fn file_name(key: &str, encrypted: bool) -> String {
@@ -148,6 +151,21 @@ impl DiskCache {
         self.index.lock().is_empty()
     }
 
+    /// Orçamento atual em bytes (0 = sem limite).
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Ajusta o orçamento em tempo de execução — aplica já no próximo put.
+    pub fn set_max_bytes(&self, bytes: u64) {
+        self.max_bytes.store(bytes, Ordering::Relaxed);
+        self.enforce_budget();
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.cipher.is_some()
+    }
+
     pub fn clear(&self) -> Result<()> {
         let keys: Vec<String> = self.index.lock().keys().cloned().collect();
         for key in keys {
@@ -158,14 +176,15 @@ impl DiskCache {
 
     /// Remove as entradas menos recentemente usadas até ficar dentro do orçamento.
     fn enforce_budget(&self) {
-        if self.max_bytes == 0 {
+        let max_bytes = self.max_bytes.load(Ordering::Relaxed);
+        if max_bytes == 0 {
             return;
         }
         loop {
             let victim = {
                 let index = self.index.lock();
                 let total: u64 = index.values().map(|m| m.size).sum();
-                if total <= self.max_bytes {
+                if total <= max_bytes {
                     return;
                 }
                 index

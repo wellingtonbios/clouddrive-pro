@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 pub mod ops;
 pub mod detect;
 pub mod cloudfs;
+pub mod writeback;
 #[cfg(windows)]
 pub mod winfsp_backend;
 

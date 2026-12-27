@@ -32,14 +32,14 @@ async fn shared_cache(state: &Arc<DaemonState>) -> Option<Arc<clouddrive_cache::
         }
     }
 
-    let cache = build_cache().await;
+    let cache = build_cache(state).await;
     if let Some(cache) = &cache {
         state.disk_cache.lock().await.replace(cache.clone());
     }
     cache
 }
 
-async fn build_cache() -> Option<Arc<clouddrive_cache::DiskCache>> {
+async fn build_cache(state: &Arc<DaemonState>) -> Option<Arc<clouddrive_cache::DiskCache>> {
     use base64::Engine;
     let key_b64 = tokio::task::spawn_blocking(|| {
         let entry = keyring::Entry::new(clouddrive_auth::KEYRING_SERVICE, "cache-key").ok()?;
@@ -68,9 +68,14 @@ async fn build_cache() -> Option<Arc<clouddrive_cache::DiskCache>> {
     };
 
     let dir = clouddrive_settings::paths::data_dir().ok()?.join("cache");
+    let budget_mb: u64 = state
+        .store
+        .get_setting("cache.budget_mb", CACHE_MAX_BYTES / (1024 * 1024))
+        .await
+        .unwrap_or(CACHE_MAX_BYTES / (1024 * 1024));
     match clouddrive_cache::DiskCache::open(
         dir,
-        CACHE_MAX_BYTES,
+        budget_mb * 1024 * 1024,
         CACHE_TTL,
         Some(clouddrive_cache::CacheCipher::new(key_arr)),
     ) {
@@ -140,9 +145,22 @@ pub async fn mount_drive(state: &Arc<DaemonState>, drive_id: Uuid) -> Result<Str
     let provider = accounts::provider_for(state, drive.account_id).await?;
     let log = state.access_log.clone();
     let locks = shared_locks(state).await;
+    // Temporários de write-back vivem no data_dir ao lado do cache — e
+    // são varridos na subida do daemon (órfãos de crash são lixo seguro).
+    let wb_dir = clouddrive_settings::paths::data_dir()
+        .map(|d| d.join("writeback"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("clouddrive-writeback"));
+    clouddrive_mount::writeback::sweep_dir(&wb_dir);
     let fs = match shared_cache(state).await {
-        Some(cache) => CloudFs::new(provider).with_disk_cache(cache).with_access_log(drive_id, log).with_locks(locks),
-        None => CloudFs::new(provider).with_access_log(drive_id, log).with_locks(locks),
+        Some(cache) => CloudFs::new(provider)
+            .with_writeback_dir(wb_dir.clone())
+            .with_disk_cache(cache)
+            .with_access_log(drive_id, log)
+            .with_locks(locks),
+        None => CloudFs::new(provider)
+            .with_writeback_dir(wb_dir.clone())
+            .with_access_log(drive_id, log)
+            .with_locks(locks),
     };
     let backend = WinfspBackend::new(tokio::runtime::Handle::current())?;
 

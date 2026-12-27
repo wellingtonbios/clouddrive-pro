@@ -41,6 +41,35 @@ async fn call_daemon(request: &Request) -> Result<Response, String> {
         .map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Serialize)]
+pub struct CacheStatsView {
+    pub used_bytes: u64,
+    pub entries: u64,
+    pub budget_bytes: u64,
+    pub encrypted: bool,
+    pub available: bool,
+}
+
+#[tauri::command]
+pub async fn get_cache_stats() -> Result<CacheStatsView, String> {
+    match call_daemon(&Request::GetCacheStats).await {
+        Ok(Response::CacheStats { used_bytes, entries, budget_bytes, encrypted }) => {
+            Ok(CacheStatsView { used_bytes, entries, budget_bytes, encrypted, available: true })
+        }
+        Ok(other) => Err(format!("resposta inesperada: {other:?}")),
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+pub async fn clear_cache() -> Result<(), String> {
+    match call_daemon(&Request::ClearCache).await {
+        Ok(Response::Ok) => Ok(()),
+        Ok(other) => Err(format!("resposta inesperada: {other:?}")),
+        Err(e) => Err(e),
+    }
+}
+
 #[tauri::command]
 pub async fn get_daemon_status() -> DaemonConnectionStatus {
     match call_daemon(&Request::GetStatus).await {

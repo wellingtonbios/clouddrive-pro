@@ -59,6 +59,10 @@ pub enum Request {
         dest_folder: FileId,
     },
     /// Fila de transferências ativas (pendentes + em execução).
+    /// Estatísticas do cache de disco (uso, orçamento, criptografia).
+    GetCacheStats,
+    /// Esvazia o cache de disco — próximas leituras voltam à rede.
+    ClearCache,
     ListTransfers,
     /// Cancelamento cooperativo: interrompe no próximo chunk.
     CancelTransfer { id: Uuid },
@@ -97,6 +101,12 @@ pub enum Response {
     RemoteFiles { entries: Vec<FileEntry>, next_page: Option<PageToken> },
     QuotaInfo { quota: Quota },
     /// Fila ativa de transferências (resposta a ListTransfers).
+    CacheStats {
+        used_bytes: u64,
+        entries: u64,
+        budget_bytes: u64,
+        encrypted: bool,
+    },
     Transfers { items: Vec<TransferTask> },
     /// Histórico de transferências concluídas (resposta a ListTransferHistory).
     TransferHistory { items: Vec<TransferHistoryEntry> },

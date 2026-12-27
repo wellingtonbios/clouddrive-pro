@@ -29,6 +29,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::get_cache_stats,
+            commands::clear_cache,
             commands::get_daemon_status,
             commands::start_daemon,
             commands::list_accounts,

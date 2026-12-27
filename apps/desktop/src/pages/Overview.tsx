@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../store";
-import { api } from "../api";
+import { api, BackendAvailability } from "../api";
 
 function formatUptime(secs: number): string {
   const h = Math.floor(secs / 3600);
@@ -16,6 +16,13 @@ export default function OverviewPage() {
   const { daemon, refreshDaemonStatus } = useAppStore();
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [backends, setBackends] = useState<BackendAvailability[] | null>(null);
+
+  useEffect(() => {
+    api.detectFsBackends().then(setBackends).catch(() => setBackends([]));
+  }, []);
+
+  const winfspMissing = backends !== null && backends.some((b) => b.kind.toLowerCase().includes("winfsp") && !b.installed);
 
   const startDaemon = async () => {
     setStarting(true);
@@ -40,6 +47,19 @@ export default function OverviewPage() {
   return (
     <div>
       <h1 className="mb-6 text-2xl font-semibold">{t("nav.overview")}</h1>
+
+      {winfspMissing && (
+        <div className="mb-6 rounded-lg border-2 border-red-300 bg-red-50 p-5 dark:border-red-800 dark:bg-red-950/40">
+          <div className="font-medium text-red-800 dark:text-red-200">{t("overview.winfspMissingTitle")}</div>
+          <p className="mt-1 text-sm text-red-700 dark:text-red-300">{t("overview.winfspMissingDesc")}</p>
+          <button
+            onClick={() => api.openUrl("https://winfsp.dev/rel/")}
+            className="mt-3 rounded-md bg-red-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-red-700"
+          >
+            {t("overview.winfspDownload")}
+          </button>
+        </div>
+      )}
 
       {/* Status do serviço — dado real, consultado via IPC a cada 5s */}
       <div className="mb-6 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">

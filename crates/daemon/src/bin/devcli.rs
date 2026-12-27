@@ -56,6 +56,7 @@ async fn run(args: Vec<String>) -> i32 {
                     println!("contas:            {}", status.accounts);
                     println!("unidades conf.:    {}", status.drives_configured);
                     println!("unidades montadas: {}", status.drives_mounted);
+                    println!("cache em disco:    {} bytes", status.cache_bytes);
                     0
                 }
                 other => {
@@ -366,6 +367,36 @@ async fn run(args: Vec<String>) -> i32 {
             }
         })
         .await,
+        "cache" => {
+            let action = args.get(1).map(String::as_str).unwrap_or("stats").to_string();
+            let budget_mb: Option<u64> = args.get(2).and_then(|v| v.parse().ok());
+            with_conn(|mut conn| async move {
+                match action.as_str() {
+                    "stats" => match conn.call(&Request::GetCacheStats).await {
+                        Ok(Response::CacheStats { used_bytes, entries, budget_bytes, encrypted }) => {
+                            println!("uso:         {} bytes ({} objetos)", used_bytes, entries);
+                            println!("orçamento:   {} bytes", budget_bytes);
+                            println!("criptografia: {}", if encrypted { "ativa" } else { "inativa/ausente" });
+                            0
+                        }
+                        other => { eprintln!("resposta inesperada: {other:?}"); 1 }
+                    },
+                    "clear" => match conn.call(&Request::ClearCache).await {
+                        Ok(Response::Ok) => { println!("cache esvaziado"); 0 }
+                        other => { eprintln!("resposta inesperada: {other:?}"); 1 }
+                    },
+                    "budget" => {
+                        let mb: u64 = budget_mb.unwrap_or(2048);
+                        match conn.call(&Request::SetSetting { key: "cache.budget_mb".into(), value: serde_json::json!(mb) }).await {
+                            Ok(Response::Ok) => { println!("orçamento ajustado para {} MB (imediato)", mb); 0 }
+                            other => { eprintln!("resposta inesperada: {other:?}"); 1 }
+                        }
+                    }
+                    _ => { eprintln!("uso: devcli cache [stats|clear|budget <MB>]"); 2 }
+                }
+            })
+            .await
+        }
         "share" => {
             let enabled = args.get(1).map(|a| a == "on").unwrap_or(false);
             with_conn(|mut conn| async move {

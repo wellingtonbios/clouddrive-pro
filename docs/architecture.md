@@ -403,3 +403,78 @@ desbloqueio/identidade extra da Microsoft — navegar nele pode falhar com
 erro de permissão honesto até tratamento específico. Escrita em pastas
 compartilhadas depende da permissão dada pelo dono (erro 403 honesto se
 somente leitura).
+
+---
+
+## ADR-018: Write-back sem teto — spillover para disco criptografado
+
+### Contexto
+
+O write-back em memória impunha teto de 256 MiB por arquivo — inviável para
+o caso de uso central (vídeos). Upload em nuvem é sempre do conteúdo
+completo, então algum buffer é inevitável; a questão era onde ele vive.
+
+### Decisão
+
+`crates/mount/src/writeback.rs`: buffer híbrido memória→disco.
+
+1. Arquivos pequenos (< 32 MiB) ficam em memória — caminho rápido inalterado.
+2. Ao cruzar o limiar, o conteúdo migra para arquivo temporário em
+   `data_dir/writeback/`, criptografado em segmentos independentes de 4 MiB
+   com AES-256-GCM (mesmo formato do cache de leitura). A chave é EFÊMERA
+   por buffer — o temporário nunca precisa ser lido após flush ou crash,
+   logo nenhuma persistência de chave é exigida e nenhum texto claro toca
+   o disco em momento algum.
+3. Segmentos nunca escritos dentro do comprimento lógico leem como zeros
+   (semântica esparsa do NTFS) — escritas com lacuna não pagam cifra de
+   zeros.
+4. O flush alimenta o provedor em stream sequencial de segmentos via
+   `flush_snapshot` (handle de arquivo clonado + cifra clonada): memória
+   limitada a um segmento por arquivo independentemente do tamanho, e
+   falha de upload preserva o buffer integralmente (nada é consumido).
+5. Órfãos de crash são varridos na subida do daemon — sem metadados em
+   memória, o temporário é lixo seguro por construção.
+
+### Validado
+
+Arquivo de 300 MiB (impossível antes) copiado pelo Explorer para H::
+SHA-256 lido de volta idêntico à fonte, memória do daemon estável em
+~24-32 MB durante toda a operação, nenhum texto claro no temporário
+(verificado em teste de unidade).
+
+### Limitação honesta
+
+Escritas que chegarem DURANTE o upload do flush podem se misturar ao
+conteúdo lido (tearing) — o padrão real do Windows é escrever tudo e só
+então fechar, e a alternativa (snapshot em memória) é impossível nos
+arquivos grandes que este modo existe para atender. rclone vfs tem o
+mesmo comportamento.
+
+---
+
+## ADR-019: Operação assistida — maturação Windows
+
+### Contexto
+
+Instalação em máquina nova tinha três lacunas de uso real: credenciais
+OAuth só entravam por migração de desenvolvimento, WinFsp ausente falhava
+sem orientação, e o cache de disco era invisível e incontrolável.
+
+### Decisão
+
+1. Tela de credenciais OAuth em Configurações — client id/secret por
+   provedor persistidos nas settings do daemon (cadeia já existente de
+   resolução settings→env). Valem para contas conectadas dali em diante.
+2. Banner proativo na Visão Geral quando WinFsp não está instalado, com
+   botão para o download oficial — o modo de falha anterior (montagem
+   simplesmente não acontece) era indistinguível de bug.
+3. Gerenciamento de cache: uso/orçamento/criptografia visíveis em
+   Configurações, orçamento ajustável com efeito IMEDIATO (`AtomicU64` no
+   `DiskCache` — o cache é compartilhado por Arc entre todas as montagens,
+   então uma escritinha no atômico reconfigura tudo sem remontar), e
+   limpeza sob demanda. `cache_bytes` do status passou a reportar o real.
+
+### Validado
+
+Reduzir o orçamento de 2048 para 20 MB evictou 33,5→19 MB na hora (LRU);
+limpeza zerou; estatísticas refletem uso real em daemon vivo.
