@@ -92,9 +92,17 @@ pub async fn start_daemon() -> Result<String, String> {
         .find(|p| p.exists())
         .ok_or_else(|| format!("clouddrived não encontrado; procurado em: {}", candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")))?;
 
-    std::process::Command::new(binary)
-        .spawn()
-        .map_err(|e| format!("falha ao iniciar daemon: {e}"))?;
+    let mut cmd = std::process::Command::new(binary);
+    // CREATE_NO_WINDOW: mesmo que o binário seja console (build de dev), o
+    // Windows não aloca janela visível — o usuário nunca deve ver um CMD do
+    // serviço. Em release o daemon já é subsistema Windows (sem console),
+    // este flag é a camada extra que impede regressão visual.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.spawn().map_err(|e| format!("falha ao iniciar daemon: {e}"))?;
 
     // Aguarda o handshake ficar disponível.
     for _ in 0..50 {

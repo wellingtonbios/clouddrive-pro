@@ -7,6 +7,13 @@
 //! Em produção o daemon é iniciado automaticamente no login (Fase 3) e,
 //! futuramente, como serviço do Windows para montagem antes do login (Fase 5).
 
+// Em release o daemon é binário de janela: serviço de fundo puro — jamais
+// aloca console. Sem isso, o Windows cria uma janela CMD visível ao iniciar
+// no login e fechá-la mata o serviço inteiro (relato real do usuário).
+// Os logs não se perdem: vão para arquivo diário no diretório de dados.
+// Debug continua console — essencial para desenvolvimento.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use clouddrive_daemon::{init_logging, load_or_create_ipc_token, server, server::DaemonState};
 use clouddrive_settings::{paths, SettingsStore};
 use std::sync::Arc;
