@@ -77,42 +77,200 @@ impl TransferControl {
     }
 }
 
-/// Enfileira uma cópia nuvem→nuvem. Resolve o tamanho real na origem para
-/// o progresso percentual ser verdadeiro desde o primeiro chunk.
+/// Enfileira uma cópia ou movimentação nuvem→nuvem. Arquivo avulso vira uma
+/// tarefa; pasta é expandida recursivamente — cada arquivo vira sua própria
+/// tarefa (progresso, pausa e cancelamento individuais) e a estrutura de
+/// pastas é espelhada no destino com semântica de mescla (mesmo nome = mesma
+/// pasta, como no Explorer).
+///
+/// Exceção de ouro: move de pasta DENTRO da mesma conta não expande — é um
+/// `move_file` server-side de metadados, atômico e instantâneo.
 pub async fn enqueue_copy(
     state: &Arc<DaemonState>,
     source_account: Uuid,
     source_file: String,
     dest_account: Uuid,
     dest_folder: String,
+    is_move: bool,
 ) -> Result<Uuid> {
     let provider = crate::accounts::provider_for(state, source_account).await?;
     let meta = provider.get_metadata(&source_file).await?;
-    if meta.kind != clouddrive_core::FileKind::File {
-        return Err(Error::InvalidInput(
-            "somente arquivos avulsos por enquanto — cópia de pastas inteiras chega com a sincronização".into(),
-        ));
+    let kind = if is_move { TransferKind::Move } else { TransferKind::Copy };
+
+    if meta.kind == clouddrive_core::FileKind::File {
+        let task = TransferTask::new(
+            kind,
+            TransferEndpoint {
+                account_id: Some(source_account),
+                locator: source_file,
+                display_path: meta.name.clone(),
+            },
+            TransferEndpoint {
+                account_id: Some(dest_account),
+                locator: dest_folder,
+                display_path: meta.name,
+            },
+            meta.size,
+        );
+        let id = task.id;
+        state.store.upsert_transfer(&task).await?;
+        state.transfers.wake.notify_one();
+        info!(tarefa = %id, arquivo = %task.source.display_path, "transferência enfileirada");
+        return Ok(id);
     }
 
-    let task = TransferTask::new(
-        TransferKind::Copy,
-        TransferEndpoint {
-            account_id: Some(source_account),
-            locator: source_file,
-            display_path: meta.name.clone(),
-        },
-        TransferEndpoint {
-            account_id: Some(dest_account),
-            locator: dest_folder,
-            display_path: meta.name,
-        },
-        meta.size,
-    );
-    let id = task.id;
-    state.store.upsert_transfer(&task).await?;
+    // Move de pasta na mesma conta: server-side nativo, sem expansão.
+    if is_move && source_account == dest_account {
+        let task = TransferTask::new(
+            TransferKind::Move,
+            TransferEndpoint {
+                account_id: Some(source_account),
+                locator: source_file,
+                display_path: meta.name.clone(),
+            },
+            TransferEndpoint {
+                account_id: Some(dest_account),
+                locator: dest_folder,
+                display_path: meta.name,
+            },
+            0,
+        );
+        let id = task.id;
+        state.store.upsert_transfer(&task).await?;
+        state.transfers.wake.notify_one();
+        info!(tarefa = %id, pasta = %task.source.display_path, "move server-side de pasta enfileirado");
+        return Ok(id);
+    }
+
+    // Expansão recursiva: espelha a estrutura e enfileira arquivo a arquivo.
+    let dst_provider = crate::accounts::provider_for(state, dest_account).await?;
+    let mut task_ids: Vec<Uuid> = Vec::new();
+    let mut src_folder_ids: Vec<String> = vec![source_file.clone()];
+    let root_dst = ensure_folder(&*dst_provider, &dest_folder, &meta.name).await?;
+
+    // Fila de trabalho (pasta_origem, pasta_destino) — DFS com pilha explícita.
+    let mut stack = vec![(source_file.clone(), root_dst)];
+    let mut first_task: Option<Uuid> = None;
+    while let Some((src_dir, dst_dir)) = stack.pop() {
+        let mut page_token: Option<clouddrive_core::PageToken> = None;
+        loop {
+            let page = provider.list_files(&src_dir, page_token).await?;
+            for entry in &page.entries {
+                match entry.kind {
+                    clouddrive_core::FileKind::Folder => {
+                        let sub = ensure_folder(&*dst_provider, &dst_dir, &entry.name).await?;
+                        src_folder_ids.push(entry.id.clone());
+                        stack.push((entry.id.clone(), sub));
+                    }
+                    clouddrive_core::FileKind::File => {
+                        let task = TransferTask::new(
+                            kind,
+                            TransferEndpoint {
+                                account_id: Some(source_account),
+                                locator: entry.id.clone(),
+                                display_path: entry.name.clone(),
+                            },
+                            TransferEndpoint {
+                                account_id: Some(dest_account),
+                                locator: dst_dir.clone(),
+                                display_path: entry.name.clone(),
+                            },
+                            entry.size,
+                        );
+                        let id = task.id;
+                        state.store.upsert_transfer(&task).await?;
+                        if first_task.is_none() {
+                            first_task = Some(id);
+                        }
+                        task_ids.push(id);
+                    }
+                    _ => {}
+                }
+            }
+            match page.next_page {
+                Some(token) => page_token = Some(token),
+                None => break,
+            }
+        }
+    }
+
     state.transfers.wake.notify_one();
-    info!(tarefa = %id, arquivo = %task.source.display_path, "transferência enfileirada");
+
+    // Move expandido: os arquivos se apagam na origem ao copiar (o motor
+    // faz isso por tarefa), mas as pastas vazias ficam para trás — o zelador
+    // as remove quando TODAS as tarefas do grupo terminam, da mais profunda
+    // para a mais rasa. Melhor esforço: reinício do daemon interrompe a
+    // limpeza e sobram pastas vazias (inócuo, nunca perda de dados).
+    let total_tasks = task_ids.len();
+    // Move de árvore sem nenhum arquivo: nada é enfileirado, mas as pastas
+    // vazias ainda precisam ir embora da origem.
+    if is_move && task_ids.is_empty() {
+        let mut folders = src_folder_ids.clone();
+        folders.reverse();
+        for folder in &folders {
+            if let Err(e) = provider.delete(folder).await {
+                debug!(erro = %e, "move de árvore vazia: pasta não removida");
+            }
+        }
+    }
+    if is_move && !task_ids.is_empty() {
+        let state2 = state.clone();
+        let mut folders = src_folder_ids;
+        // Mais profundas primeiro: ordenar por quantidade de ancestrais é
+        // desconhecido aqui — a ordem de descoberta BFS/DFS garante que pais
+        // vêm antes de filhos, então o reverso serve.
+        folders.reverse();
+        tokio::spawn(async move {
+            loop {
+                // Tarefas terminais SAEM da fila (finish_terminal as deleta) —
+                // o grupo vazio é justamente o sinal de que tudo terminou.
+                // Enquanto qualquer uma constar na fila, ainda há trabalho.
+                let terminal = match state2.store.list_transfers().await {
+                    Ok(all) => !all.iter().any(|t| task_ids.contains(&t.id)),
+                    Err(_) => false,
+                };
+                if terminal {
+                    let Ok(provider) = crate::accounts::provider_for(&state2, source_account).await else {
+                        return;
+                    };
+                    for folder in &folders {
+                        if let Err(e) = provider.delete(folder).await {
+                            debug!(erro = %e, "zelador: pasta de origem não removida (pode não estar vazia)");
+                        }
+                    }
+                    info!(pastas = folders.len(), "zelador de move: estrutura de origem limpa");
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+    }
+
+    let id = first_task.unwrap_or_else(Uuid::new_v4);
+    info!(tarefas = total_tasks, pasta = %meta.name, "expansão de pasta enfileirada");
     Ok(id)
+}
+
+/// Semântica de mescla do Explorer: reutiliza subpasta de mesmo nome no
+/// destino quando existe; cria caso contrário.
+async fn ensure_folder(provider: &dyn clouddrive_core::StorageProvider, parent: &str, name: &str) -> Result<String> {
+    let mut page_token: Option<clouddrive_core::PageToken> = None;
+    loop {
+        let page = provider.list_files(&parent.to_string(), page_token).await?;
+        if let Some(existing) = page
+            .entries
+            .iter()
+            .find(|e| e.kind == clouddrive_core::FileKind::Folder && e.name.to_lowercase() == name.to_lowercase())
+        {
+            return Ok(existing.id.clone());
+        }
+        match page.next_page {
+            Some(token) => page_token = Some(token),
+            None => break,
+        }
+    }
+    let created = provider.create_folder(&parent.to_string(), name).await?;
+    Ok(created.id)
 }
 
 /// Cancelamento cooperativo: a execução para no próximo chunk.
@@ -235,12 +393,8 @@ async fn spawn_execution(state: Arc<DaemonState>, mut task: TransferTask) {
                 state.emit(DaemonEvent::TransferProgress { id: task_id, transferred, total });
                 // Persistência oportunista do progresso — retomada grosseira
                 // usa transferred_bytes apenas como indicador, não como offset.
-                if let Ok(mut t) = load_task(&state, task_id).await {
-                    if let Some(t) = t.as_mut() {
-                        t.transferred_bytes = transferred;
-                        let _ = state.store.upsert_transfer(t).await;
-                    }
-                }
+                // UPDATE condicional: nunca ressuscita tarefa já finalizada.
+                let _ = state.store.update_transfer_progress(task_id, transferred).await;
             });
         });
 

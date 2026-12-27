@@ -334,11 +334,13 @@ impl CloudFs {
             let entries = self.list_remote(&current_canon, &parent_id).await?;
             let comp_lower = comp.to_lowercase();
             let Some(entry) = entries.into_iter().find(|e| e.name.to_lowercase() == comp_lower) else {
-                // Caminho não existe: registra negativo no caminho completo
-                // somente se a falha foi no último componente.
-                if i == comps.len() - 1 {
-                    self.state.lock().await.negative.insert(c.clone(), Instant::now());
-                }
+                // Caminho não existe — não importa em qual componente a
+                // falha ocorreu: sem o registro negativo aqui, sondas a
+                // caminhos profundos de pastas REMOVIDAS viram tempestade
+                // de rede (o Windows ressonda centenas de vezes por segundo
+                // quando uma enumeração em andamento perde o alvo — loop
+                // quente real observado após move de pasta).
+                self.state.lock().await.negative.insert(c.clone(), Instant::now());
                 return Err(Error::NotFound(norm.clone()));
             };
             let is_last = i == comps.len() - 1;
@@ -353,6 +355,7 @@ impl CloudFs {
                 break;
             }
             if entry.kind != FileKind::Folder {
+                self.state.lock().await.negative.insert(c.clone(), Instant::now());
                 return Err(Error::NotFound(norm.clone()));
             }
             parent_id = entry.id;

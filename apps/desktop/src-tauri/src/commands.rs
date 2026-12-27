@@ -360,6 +360,7 @@ pub async fn copy_remote_file(
     source_file: String,
     dest_account: String,
     dest_folder: String,
+    is_move: bool,
 ) -> Result<String, String> {
     let src = uuid::Uuid::parse_str(&source_account).map_err(|_| "conta de origem inválida".to_string())?;
     let dst = uuid::Uuid::parse_str(&dest_account).map_err(|_| "conta de destino inválida".to_string())?;
@@ -368,6 +369,7 @@ pub async fn copy_remote_file(
         source_file,
         dest_account: dst,
         dest_folder,
+        is_move,
     })
     .await?
     {

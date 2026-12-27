@@ -335,8 +335,8 @@ async fn dispatch(request: Request, state: &Arc<DaemonState>) -> Response {
                 let provider = crate::accounts::provider_for(state, account_id).await?;
                 Ok(Response::QuotaInfo { quota: provider.get_quota().await? })
             }
-            Request::CopyRemoteFile { source_account, source_file, dest_account, dest_folder } => {
-                let id = crate::transfers::enqueue_copy(state, source_account, source_file, dest_account, dest_folder).await?;
+            Request::CopyRemoteFile { source_account, source_file, dest_account, dest_folder, is_move } => {
+                let id = crate::transfers::enqueue_copy(state, source_account, source_file, dest_account, dest_folder, is_move).await?;
                 Ok(Response::TransferEnqueued { id })
             }
             Request::ListTransfers => {

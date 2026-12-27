@@ -478,3 +478,55 @@ sem orientação, e o cache de disco era invisível e incontrolável.
 
 Reduzir o orçamento de 2048 para 20 MB evictou 33,5→19 MB na hora (LRU);
 limpeza zerou; estatísticas refletem uso real em daemon vivo.
+
+---
+
+## ADR-020: Transferência de pastas — expansão recursiva e move nativo
+
+### Contexto
+
+A cópia nuvem→nuvem aceitava somente arquivos avulsos. O caso real do
+usuário é mover/copiar pastas inteiras (ex.: temporadas de vídeo) entre
+contas e provedores.
+
+### Decisão
+
+1. **Expansão no enfileiramento**: copiar/mover uma pasta percorre a árvore
+   na origem e enfileira uma tarefa por arquivo — progresso, pausa e
+   cancelamento individuais, sem nenhuma mudança no motor. A estrutura de
+   pastas é espelhada no destino com semântica de mescla (mesmo nome =
+   mesma pasta, como o Explorer).
+2. **Move de pasta na mesma conta não expande**: é `move_file` server-side
+   de metadados — atômico, instantâneo, zero tráfego.
+3. **Move expandido (cross-account)**: cada tarefa de arquivo apaga sua
+   origem após copiar; um zelador em memória remove as pastas vazias da
+   origem quando TODAS as tarefas do grupo saem da fila, da mais profunda
+   para a mais rasa. Reinício do daemon interrompe o zelador — sobram
+   pastas vazias inócuas, nunca perda de dados.
+4. UI: o assistente permite escolher arquivo OU pasta na origem e oferece
+   Copiar/Mover com aviso explícito da remoção da origem.
+
+### Bugs reais caçados na validação (todos corrigidos)
+
+1. **Ressurreição zumbi**: a persistência oportunista de progresso usava
+   INSERT...ON CONFLICT — transferências instantâneas finalizavam, saíam
+   da fila e eram ressuscitadas como Running eterno pelo upsert tardio.
+   Corrigido com UPDATE puro via `json_set` que jamais reinsere.
+2. **Tempestade de resolução**: o cache negativo só era gravado quando a
+   falha ocorria no último componente do caminho. Após mover uma pasta,
+   as sondas do Windows a caminhos profundos (centenas por segundo, loop
+   quente que saturava CPU e congelava a unidade) viravam rede toda vez.
+   Agora qualquer falha de componente negativa o caminho completo.
+3. **Condição invertida do zelador**: tarefas terminais saem da fila, e a
+   condição exigia grupo não-vazio — esperava para sempre. Invertido.
+4. **Dupla instância do daemon**: named pipes do Windows aceitam múltiplos
+   servidores no mesmo nome — dois daemons dividiam clientes aleatoriamente
+   (comandos ora em código novo, ora em velho). O daemon agora sonda o
+   IPC como cliente na subida e recusa-se a subir duplicado.
+
+### Validado nas nuvens reais
+
+- Cópia de pasta Google→OneDrive: estrutura espelhada, conteúdo íntegro.
+- Move de pasta na mesma conta OneDrive: atômico, imediato.
+- Move cross-account OneDrive→Google: arquivos copiados e removidos da
+  origem, zelador limpou as pastas vazias (log `pastas=2`).

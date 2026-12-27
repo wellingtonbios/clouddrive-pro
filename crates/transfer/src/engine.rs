@@ -146,12 +146,20 @@ async fn execute_cloud_copy(
     let src = ctx.factory.provider_for(src_account).await?;
     let dst = ctx.factory.provider_for(dst_account).await?;
 
-    // Mesma conta e mesmo provedor: cópia server-side — zero tráfego local.
-    if src_account == dst_account && task.kind == TransferKind::Copy {
+    // Mesma conta e mesmo provedor: server-side — zero tráfego local.
+    if src_account == dst_account {
         let meta = src.get_metadata(&task.source.locator).await?;
-        let entry = dst.copy_file(&task.source.locator, &task.destination.locator, &meta.name).await?;
-        progress(task.total_bytes);
-        debug!(id = %entry.id, "cópia server-side concluída");
+        if task.kind == TransferKind::Copy {
+            let entry = dst.copy_file(&task.source.locator, &task.destination.locator, &meta.name).await?;
+            progress(task.total_bytes);
+            debug!(id = %entry.id, "cópia server-side concluída");
+        } else {
+            // Move nativo: renomear/mover dentro do mesmo provedor é
+            // operação de metadados — instantânea e atômica.
+            let entry = dst.move_file(&task.source.locator, &task.destination.locator).await?;
+            progress(task.total_bytes);
+            debug!(id = %entry.id, "move server-side concluído");
+        }
         return Ok(TransferOutcome { bytes_moved: task.total_bytes });
     }
 

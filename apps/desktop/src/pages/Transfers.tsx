@@ -23,8 +23,8 @@ function stateLabel(state: string, t: (k: string) => string): string {
 
 interface BrowserProps {
   accountId: string;
-  pickMode: "file" | "folder";
-  onPick: (locator: string, name: string) => void;
+  pickMode: "file" | "folder" | "any";
+  onPick: (locator: string, name: string, kind: string) => void;
   onClose: () => void;
 }
 
@@ -83,7 +83,8 @@ function RemoteBrowser({ accountId, pickMode, onPick, onClose }: BrowserProps) {
         {!loading &&
           !error &&
           sorted.map((item) => {
-            const pickable = pickMode === "file" ? item.kind !== "folder" : item.kind === "folder";
+            const pickable =
+              pickMode === "any" ? true : pickMode === "file" ? item.kind !== "folder" : item.kind === "folder";
             return (
               <div
                 key={item.id}
@@ -103,7 +104,7 @@ function RemoteBrowser({ accountId, pickMode, onPick, onClose }: BrowserProps) {
                 {pickable && (
                   <button
                     className="ml-2 rounded bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-700 hover:bg-brand-100 dark:bg-brand-900/40 dark:text-brand-100"
-                    onClick={() => onPick(item.id, item.name)}
+                    onClick={() => onPick(item.id, item.name, item.kind)}
                   >
                     {t("transfers.select")}
                   </button>
@@ -120,6 +121,7 @@ function RemoteBrowser({ accountId, pickMode, onPick, onClose }: BrowserProps) {
             onPick(
               path.length > 0 ? path[path.length - 1].id : "root",
               path.length > 0 ? path[path.length - 1].name : "/",
+              "folder",
             )
           }
         >
@@ -147,7 +149,8 @@ interface WizardProps {
 function CopyWizard({ accounts, onDone, onClose }: WizardProps) {
   const { t } = useTranslation();
   const [srcAccount, setSrcAccount] = useState("");
-  const [srcFile, setSrcFile] = useState<{ id: string; name: string } | null>(null);
+  const [srcFile, setSrcFile] = useState<{ id: string; name: string; isFolder: boolean } | null>(null);
+  const [isMove, setIsMove] = useState(false);
   const [dstAccount, setDstAccount] = useState("");
   const [dstFolder, setDstFolder] = useState<{ id: string; name: string } | null>(null);
   const [browsing, setBrowsing] = useState<"src" | "dst" | null>(null);
@@ -161,7 +164,7 @@ function CopyWizard({ accounts, onDone, onClose }: WizardProps) {
     setBusy(true);
     setError(null);
     try {
-      await api.copyRemoteFile(srcAccount, srcFile!.id, dstAccount, dstFolder!.id);
+      await api.copyRemoteFile(srcAccount, srcFile!.id, dstAccount, dstFolder!.id, isMove);
       onDone();
     } catch (e) {
       setError(String(e));
@@ -184,9 +187,9 @@ function CopyWizard({ accounts, onDone, onClose }: WizardProps) {
             </div>
             <RemoteBrowser
               accountId={browsing === "src" ? srcAccount : dstAccount}
-              pickMode={browsing === "src" ? "file" : "folder"}
-              onPick={(id, name) => {
-                if (browsing === "src") setSrcFile({ id, name });
+              pickMode={browsing === "src" ? "any" : "folder"}
+              onPick={(id, name, kind) => {
+                if (browsing === "src") setSrcFile({ id, name, isFolder: kind === "folder" });
                 else setDstFolder({ id, name });
                 setBrowsing(null);
               }}
@@ -219,7 +222,7 @@ function CopyWizard({ accounts, onDone, onClose }: WizardProps) {
                 disabled={!srcAccount}
                 onClick={() => setBrowsing("src")}
               >
-                {srcFile ? `📄 ${srcFile.name}` : t("transfers.pickSourceFile")}
+                {srcFile ? `${srcFile.isFolder ? "📁" : "📄"} ${srcFile.name}` : t("transfers.pickSourceFile")}
               </button>
             </div>
 
@@ -249,6 +252,33 @@ function CopyWizard({ accounts, onDone, onClose }: WizardProps) {
               >
                 {dstFolder ? `📁 ${dstFolder.name}` : t("transfers.pickDestFolder")}
               </button>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium uppercase text-slate-500">
+                {t("transfers.operation")}
+              </label>
+              <div className="flex gap-2">
+                {([
+                  { id: false, label: t("transfers.opCopy") },
+                  { id: true, label: t("transfers.opMove") },
+                ] as const).map((op) => (
+                  <button
+                    key={String(op.id)}
+                    onClick={() => setIsMove(op.id)}
+                    className={`rounded-lg border px-4 py-1.5 text-sm transition-colors ${
+                      isMove === op.id
+                        ? "border-brand-600 bg-brand-50 text-brand-700 dark:bg-brand-900/40 dark:text-brand-100"
+                        : "border-slate-300 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    {op.label}
+                  </button>
+                ))}
+              </div>
+              {isMove && (
+                <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{t("transfers.moveWarning")}</p>
+              )}
             </div>
 
             {error && <div className="rounded-lg bg-rose-50 p-3 text-sm text-rose-600 dark:bg-rose-950/40">{error}</div>}

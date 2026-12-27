@@ -314,6 +314,25 @@ impl SettingsStore {
             .collect()
     }
 
+    /// Persistência oportunista de progresso — UPDATE puro, jamais reinsere:
+    /// a finalização pode remover a linha enquanto o callback de progresso
+    /// está em voo, e um INSERT...ON CONFLICT a ressuscitaria como zumbi
+    /// Running para sempre (corrida real observada em transferências
+    /// server-side instantâneas).
+    pub async fn update_transfer_progress(&self, id: Uuid, transferred: u64) -> Result<()> {
+        sqlx::query(
+            "UPDATE transfer_queue SET payload = json_set(payload, '$.transferred_bytes', ?), progress = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(transferred as i64)
+        .bind(transferred as i64)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Database(e.to_string()))?;
+        Ok(())
+    }
+
     pub async fn delete_transfer(&self, id: Uuid) -> Result<()> {
         sqlx::query("DELETE FROM transfer_queue WHERE id = ?")
             .bind(id.to_string())

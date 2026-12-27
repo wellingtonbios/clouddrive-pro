@@ -48,6 +48,25 @@ async fn run_daemon() -> clouddrive_core::Result<()> {
     // Em produção, os valores cadastrados nas configurações do app prevalecem.
     clouddrive_daemon::accounts::load_dotenv();
 
+    // Instância única: named pipes do Windows aceitam múltiplos servidores
+    // no mesmo nome — dois daemons dividem clientes ALEATORIAMENTE (causa de
+    // bug real observada: comandos ora caíam em código novo, ora em velho).
+    // Antes de subir, sonda como cliente: se alguém responde, já há serviço.
+    if let Ok(token) = load_or_create_ipc_token() {
+        let probe = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            clouddrive_ipc::connect(token.trim()),
+        )
+        .await;
+        if let Ok(Ok(mut conn)) = probe {
+            use clouddrive_ipc::protocol::Request;
+            if conn.call(&Request::Ping).await.is_ok() {
+                eprintln!("clouddrived já está em execução — encerrando instância duplicada");
+                return Ok(());
+            }
+        }
+    }
+
     let db_path = paths::database_path()?;
     info!(path = %db_path.display(), "abrindo banco de dados");
     let store = SettingsStore::open(&db_path).await?;

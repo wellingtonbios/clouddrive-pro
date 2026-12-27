@@ -143,8 +143,8 @@ export const api = {
   deleteDrive: (id: string) => invoke<void>("delete_drive", { id }),
   createDrive: (accountId: string, letter: string) => invoke<string>("create_drive", { accountId, letter }),
   setDriveAutomount: (id: string, enabled: boolean) => invoke<void>("set_drive_automount", { id, enabled }),
-  copyRemoteFile: (sourceAccount: string, sourceFile: string, destAccount: string, destFolder: string) =>
-    invoke<string>("copy_remote_file", { sourceAccount, sourceFile, destAccount, destFolder }),
+  copyRemoteFile: (sourceAccount: string, sourceFile: string, destAccount: string, destFolder: string, isMove = false) =>
+    invoke<string>("copy_remote_file", { sourceAccount, sourceFile, destAccount, destFolder, isMove }),
   listTransfers: () => invoke<TransferTask[]>("list_transfers"),
   cancelTransfer: (id: string) => invoke<void>("cancel_transfer", { id }),
   listTransferHistory: () => invoke<TransferHistoryEntry[]>("list_transfer_history"),

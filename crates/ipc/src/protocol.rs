@@ -57,6 +57,9 @@ pub enum Request {
         source_file: FileId,
         dest_account: Uuid,
         dest_folder: FileId,
+        /// `true` = mover (copia e remove a origem); `false` = copiar.
+        #[serde(default)]
+        is_move: bool,
     },
     /// Fila de transferências ativas (pendentes + em execução).
     /// Estatísticas do cache de disco (uso, orçamento, criptografia).

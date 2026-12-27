@@ -308,15 +308,16 @@ async fn run(args: Vec<String>) -> i32 {
             })
             .await
         }
-        "copy" => {
-            // devcli copy <conta-origem> <arquivo-id> <conta-destino> <pasta-id>
+        "copy" | "move" => {
+            // devcli copy|move <conta-origem> <arquivo-ou-pasta-id> <conta-destino> <pasta-id>
+            let is_move = command.as_str() == "move";
             let (Some(src_acc), Some(src_file), Some(dst_acc), Some(dst_folder)) = (
                 args.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()),
                 args.get(2).cloned(),
                 args.get(3).and_then(|s| uuid::Uuid::parse_str(s).ok()),
                 args.get(4).cloned(),
             ) else {
-                eprintln!("uso: devcli copy <conta-origem> <arquivo-id> <conta-destino> <pasta-destino-id>");
+                eprintln!("uso: devcli copy|move <conta-origem> <arquivo-ou-pasta-id> <conta-destino> <pasta-destino-id>");
                 return 2;
             };
             with_conn(|mut conn| async move {
@@ -326,6 +327,7 @@ async fn run(args: Vec<String>) -> i32 {
                         source_file: src_file,
                         dest_account: dst_acc,
                         dest_folder: dst_folder,
+                        is_move,
                     })
                     .await
                 {
